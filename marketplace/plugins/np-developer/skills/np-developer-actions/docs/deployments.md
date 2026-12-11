@@ -345,6 +345,21 @@ Del resultado importan:
   `pending` aplica el loop de agente de abajo (fail retomable, nadie notificado); con `manual`
   un fail va DERECHO a review clasica (no hay fail retomable: ya esta en la waiting room, solo
   queda esperar aprobacion o cancelar).
+- Un **deployment group** cuyos deployments gateados dependen de UNA sola accion de checklist tiene
+  un run comun con esa accion (el approval del grupo la lleva en `approval_action_id`), que cubre
+  solo esos deployments: en el run, `deployments` y `deployment_group.deployments_amount` cuentan
+  solo los gateados, y el approval sigue listando el grupo entero. Un deployment cuyo scope no
+  tiene approval action no se evalua.
+- Un **deployment group** cuyos deployments dependen de acciones de checklist DISTINTAS tiene UN
+  run compuesto, sin accion ni spec unica: `specification_id` es `null`, el approval del grupo
+  tiene `approval_action_id: null`, las entradas (una por accion, con su spec y sus deployments)
+  estan en `specification_snapshot.specifications[]` y todos los ids de item llevan el prefijo
+  `s<n>__` (`s2__coverage_gate`). `action_config.on_checklist_fail` es el efectivo y
+  `action_config.specifications[]` el de cada entrada. Una entrada con `deny` que falla falla todo el
+  run; una con `manual`/`pending` espera a las demas. Mezclar acciones de checklist con acciones
+  de policies en un grupo NO esta soportado (el grupo no tiene run, no se aprueba hasta que
+  cada hijo con checklist termine aprobado y, mientras el run de un hijo siga abierto, tampoco
+  se rechaza directo: se cancela). Detalle: → Ver /np-checklist.
 - `available_actions`: verbos disponibles (`ask_for_manual`, `cancel`, `override`).
 - `execution`: `{ trigger, automatic_run, on_approval }` — que hace el approval con el deployment
   al aprobarse. `on_approval: execute` → arranca solo; `wait` → espera `POST /approval/{id}/execute`.

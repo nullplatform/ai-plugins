@@ -15,7 +15,9 @@
       "Skill(np-investigation-diagnostic)",
       "Skill(np-investigation-diagnostic:*)",
       "Skill(np-lake)",
-      "Skill(np-lake:*)"
+      "Skill(np-lake:*)",
+      "Skill(np-rules)",
+      "Skill(np-rules:*)"
     ]
   }
 }

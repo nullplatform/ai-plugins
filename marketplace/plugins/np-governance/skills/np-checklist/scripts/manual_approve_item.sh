@@ -1,36 +1,27 @@
 #!/bin/bash
 #
-# manual_approve_item.sh - Approve or reject a manual checklist item
-#                         (or apply an override item)
+# manual_approve_item.sh - Answer a manual checklist item: approve, reject or withdraw
 #
 # Usage:
 #   manual_approve_item.sh --approval-id <id> --item-id <item_id> \
-#                          --decision <approve|reject> \
-#                          [--message <text>] \
-#                          [--inputs <json>] \
-#                          [--reason <text>]
+#                          --decision <approve|reject|withdraw> \
+#                          [--message <text>] [--inputs <json>] [--reason <text>]
 #
-# Wire contract (the real one — there is NO .../approve endpoint):
-#   PATCH /approval/:id/checklist/items/:itemId
-#   body: { "status": "passed" | "failed", "message"?, "inputs"?, "reason"? }
-# `approve` maps to status=passed, `reject` to status=failed. The actor is
-# derived server-side from the caller's JWT — it is NOT part of the body.
+# PATCH /approval/{id}/checklist/items/{itemId} with {status, message?, inputs?, reason?}.
+# approve sends status passed, reject sends failed, withdraw sends pending. withdraw
+# takes back a passed or failed answer and takes no --message or --inputs.
+# The caller is read from the token, never from the body. Only items of type manual
+# take a person's answer (an override item among them, when it is manual).
 #
-# --reason is why the person answers as they do (e.g. when correcting an
-# earlier answer): up to 4 KB in UTF-8, sent only when given. It goes to the
-# answer's `item.answer_recorded` event, never to the item state or message.
-#
-# The item's declared `behavior` (in the snapshotted specification) determines
-# the semantics:
-#   - behavior=gate       → approve allows the run to clear that gate
-#   - behavior=override   → approve resolves as approve_with_override
-#                           (only relevant if every gate item failed)
-#   - behavior=informational → still recorded but does not affect outcome
-# Server validates that the item is type=manual or behavior=override.
-#
-# If the item declares `inputs` (JSON Schema), pass the values with
-# --inputs '{"field": "value", ...}'. Validations (four-eyes etc.) run
-# ONLY on approve; a reject always applies.
+# --message is the comment. An item with `require_comment` needs a message of its own on
+# approve and on reject: the previous message does not count, and --reason is not a comment.
+# Without one the API answers 422 ("One or more item validations failed") with errors[]
+# holding a `comment.required` entry; the script prints the body and each entry, and exits 1.
+# --inputs is the form, a JSON object checked against the item's `inputs` schema on approve.
+# --reason says why the answer was given or changed; it is kept in the run's event
+# trail, never on the item or its message.
+# Validations that read the actor gate all three decisions; the rest judge only approve.
+# An item with an external validation in progress answers 409.
 
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,9 +34,6 @@ while [[ $# -gt 0 ]]; do
         --approval-id) APPROVAL_ID="$2"; shift 2 ;;
         --item-id) ITEM_ID="$2"; shift 2 ;;
         --decision) DECISION="$2"; shift 2 ;;
-        # --actor kept for backward compatibility; the server attributes the
-        # decision to the authenticated caller, so the value is ignored.
-        --actor) shift 2 ;;
         --message) MESSAGE="$2"; shift 2 ;;
         --inputs) INPUTS="$2"; shift 2 ;;
         --reason) REASON="$2"; shift 2 ;;
@@ -56,15 +44,18 @@ done
 require_arg approval-id "$APPROVAL_ID"
 require_arg item-id "$ITEM_ID"
 require_arg decision "$DECISION"
+[ -n "$INPUTS" ] && require_json inputs "$INPUTS"
 
-if [ "$DECISION" != "approve" ] && [ "$DECISION" != "reject" ]; then
-    echo "Error: --decision must be 'approve' or 'reject'" >&2
+case "$DECISION" in
+    approve)  STATUS="passed" ;;
+    reject)   STATUS="failed" ;;
+    withdraw) STATUS="pending" ;;
+    *) echo "Error: --decision must be approve, reject or withdraw" >&2; exit 1 ;;
+esac
+
+if [ "$DECISION" = "withdraw" ] && { [ -n "$MESSAGE" ] || [ -n "$INPUTS" ]; }; then
+    echo "Error: --message and --inputs do not apply to withdraw" >&2
     exit 1
-fi
-
-STATUS="passed"
-if [ "$DECISION" = "reject" ]; then
-    STATUS="failed"
 fi
 
 DATA=$(jq -n \
@@ -77,4 +68,4 @@ DATA=$(jq -n \
      | if $inputs != null then . + {inputs: $inputs} else . end
      | if $reason != "" then . + {reason: $reason} else . end')
 
-call_api PATCH "$(approval_path "${APPROVAL_ID}/checklist/items/$(urlencode "$ITEM_ID")")" "$DATA"
+call_api PATCH "$(approval_path "$(urlencode "$APPROVAL_ID")/checklist/items/$(urlencode "$ITEM_ID")")" "$DATA"

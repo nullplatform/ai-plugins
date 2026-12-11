@@ -34,6 +34,8 @@
       "Skill(np-lake:*)",
       "Skill(np-report)",
       "Skill(np-report:*)",
+      "Skill(np-rules)",
+      "Skill(np-rules:*)",
       "Skill(np-workflow)",
       "Skill(np-workflow:*)"
     ]

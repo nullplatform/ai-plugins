@@ -34,11 +34,15 @@ description: Generate, modify, and persist nullplatform dynamic reports (dashboa
 
 ### np-checklist
 
-description: Operate on Nullplatform Approval Checklists — create and manage checklist specifications (formerly "checklist templates"), associate them with approval actions, inspect checklist runs (state, items, events, logs), apply manual approvals and overrides, and migrate existing policy-based actions to checklist mode. Use when the user asks to "create a checklist specification", "create a checklist template", "associate a checklist with an action", "view checklist run state", "approve a manual checklist item", "migrate from policies to checklist", or anything about checklist-mode approvals on the approval-api.
+description: Author, link, test and read Nullplatform approval checklists, and answer their manual items. Use when the user asks to create, validate, update or delete a checklist specification (formerly "checklist template"), link one to an approval action, dry-run it, read a checklist run (items, events, logs), approve, reject or withdraw a manual item or apply an override, ask for manual review, or find out why an approval request waits, failed or did not start its action.
 
 ### np-catalog
 
 description: The nullplatform catalog — building it and reading it. Building — specifications, instances (entities), relations (belongs_to, has_one, has_many, many_to_many), interceptors, events, custom actions, authorization, modeling an org's data as a graph, ingesting repos, docs, runbooks or services into a knowledge base, semantic fields and embeddings. Reading — any question answerable from records already in the catalog — analysing, reporting on, counting, comparing, auditing or explaining deployments, releases, services, applications, incidents or documents. Covers "give me the deployment analysis", "what shipped last month", "what changed across our services", "how many X by Y", "is this field trustworthy". Use it whenever a question could be answered from catalog data, even if the user never says "catalog", never names the API, and only asks for an analysis, summary or report. Also use when a spec change or ingest misbehaves. Requires NP_TOKEN or NP_API_KEY (same auth as np-api).
+
+### np-rules
+
+description: Shared rule and reference files consumed by other nullplatform skills via `@${CLAUDE_PLUGIN_ROOT}/skills/np-rules/{rules,references}/*.md`. This skill is a dependency container, not a user-facing skill — other skills auto-load its files through `@` file inclusion. Do not invoke directly from user intent.
 
 ## Installation
 
@@ -108,6 +112,8 @@ This plugin requires the following permissions:
   "Skill(np-lake:*)",
   "Skill(np-report)",
   "Skill(np-report:*)",
+  "Skill(np-rules)",
+  "Skill(np-rules:*)",
   "Skill(np-workflow)",
   "Skill(np-workflow:*)"
 ]

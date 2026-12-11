@@ -1,13 +1,15 @@
 #!/bin/bash
 #
-# set_action_specification.sh - Associate a checklist specification with an approval action
+# set_action_specification.sh - Link a checklist specification to an approval action
 #
 # Usage:
-#   set_action_specification.sh --action-id <id> --specification-id <spec_xxx|tmpl_xxx>
+#   set_action_specification.sh --action-id <id> --specification-id <spec_id>
 #
-# Fails with 409 (APPROVAL_ACTION_HAS_POLICIES_XOR) if the action has live
-# policies. Use migrate_action.sh instead to switch a policy-action to
-# checklist mode in a single transaction.
+# POST /approval/action/{id}/checklist_specification with {checklist_specification_id}.
+# Answers 200 with the action's id, nrn, entity, action and checklist_specification_id.
+# Linking replaces any specification already linked. Answers 409 while the action has
+# policies attached: an action uses policies or a checklist, never both. A deleted
+# or unknown specification is a 404.
 
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,4 +30,4 @@ require_arg specification-id "$SPECIFICATION_ID"
 
 DATA=$(jq -n --arg s "$SPECIFICATION_ID" '{checklist_specification_id: $s}')
 
-call_api POST "$(approval_path "action/${ACTION_ID}/checklist_specification")" "$DATA"
+call_api POST "$(approval_path "action/$(urlencode "$ACTION_ID")/checklist_specification")" "$DATA"

@@ -35,7 +35,7 @@ Create and manage approvals, approval actions, and approval policies.
 
 | Flag | Type | Description |
 |------|------|-------------|
-| `--approval_action_id` | int | The ID of the action that triggered this approval |
+| `--approval_action_id` | int | The ID of the action that triggered this approval. A deployment group approval whose deployments are gated by different checklist actions has no single action: its `approval_action_id` is `null` and this filter does not match it |
 | `--entity_action` | string | The action that requires approval |
 | `--entity_name` | string | The entity that requires approval |
 | `--nrn` | string | The resource (application, scope, etc.) that requires approval |

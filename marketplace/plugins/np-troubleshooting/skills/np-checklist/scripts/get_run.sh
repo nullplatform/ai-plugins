@@ -1,13 +1,14 @@
 #!/bin/bash
 #
-# get_run.sh - Fetch full state of a checklist run (by approval_request id)
+# get_run.sh - Read the checklist run of an approval request
 #
 # Usage:
 #   get_run.sh --approval-id <approval_request_id>
 #
-# Returns the full run: aggregate_status, final_outcome, outcome_reason,
-# item_states (per-item status + message + details), specification_snapshot,
-# context_snapshot, started_at, resolved_at.
+# GET /approval/{id}/checklist. Returns the run: aggregate_status, final_outcome,
+# outcome_reason, waiting_on, items[] (status, message and `state`, with state.details, per
+# item; actionable_by_me for the caller on manual items), items_summary, action_config, execution,
+# available_actions, specification_snapshot, context_snapshot, started_at, resolved_at.
 
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,4 +25,4 @@ done
 
 require_arg approval-id "$APPROVAL_ID"
 
-call_api GET "$(approval_path "${APPROVAL_ID}/checklist")"
+call_api GET "$(approval_path "$(urlencode "$APPROVAL_ID")/checklist")"

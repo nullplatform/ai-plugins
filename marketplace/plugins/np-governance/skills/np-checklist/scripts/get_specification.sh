@@ -3,10 +3,12 @@
 # get_specification.sh - Fetch a single checklist specification by id
 #
 # Usage:
-#   get_specification.sh --id <spec_xxx|tmpl_xxx>
+#   get_specification.sh --id <spec_id>
 #
-# IDs are opaque: specifications created before the rename keep their
-# tmpl_ prefix, new ones are minted as spec_. Both work here.
+# GET /approval/checklist/specification/{id}: the stored definition, version,
+# derived_expression, the actions that link this version (associated_actions, a preview that
+# may be shorter than associated_actions_count) and associated_actions_count.
+# Ids are opaque: pass them as received.
 
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,4 +25,4 @@ done
 
 require_arg id "$ID"
 
-call_api GET "$(approval_path "checklist/specification/${ID}")"
+call_api GET "$(approval_path "checklist/specification/$(urlencode "$ID")")"

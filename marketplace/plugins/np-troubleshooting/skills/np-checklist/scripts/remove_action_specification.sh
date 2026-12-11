@@ -1,11 +1,12 @@
 #!/bin/bash
 #
-# remove_action_specification.sh - Dissociate a checklist specification from an action
+# remove_action_specification.sh - Unlink the checklist specification from an approval action
 #
 # Usage:
 #   remove_action_specification.sh --action-id <id>
 #
-# Idempotent: returns the action unchanged if no specification was set.
+# DELETE /approval/action/{id}/checklist_specification. Answers 204 and prints nothing,
+# whether or not a specification was linked. Runs already started keep their snapshot.
 
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,4 +23,4 @@ done
 
 require_arg action-id "$ACTION_ID"
 
-call_api DELETE "$(approval_path "action/${ACTION_ID}/checklist_specification")"
+call_api DELETE "$(approval_path "action/$(urlencode "$ACTION_ID")/checklist_specification")"
