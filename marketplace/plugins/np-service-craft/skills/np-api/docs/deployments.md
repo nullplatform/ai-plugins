@@ -2,13 +2,14 @@
 
 Deployments are instances of releases deployed to scopes. They include K8s event messages.
 
-## @endpoint /deployment/{id}
+## @endpoint deployment (read)
 
-Gets details of a deployment.
+Gets details of a deployment. Tool: `np_read {entity: "deployment", id}`.
 
 ### Parameters
 - `id` (path, required): Deployment ID
-- `include_messages` (query, **recommended**): Includes error messages. Default: false
+- `include_messages` (query, **recommended**): Includes error messages. Default: false.
+  `np_read {entity: "deployment", id, filters: {include_messages: true}}`.
 
 ### Response
 - `id`: Numeric ID
@@ -23,79 +24,69 @@ Gets details of a deployment.
 - `specification.replicas`: Number of replicas
 - `specification.resources`: memory, cpu
 - `status_started_at`: Timestamps for each phase (provisioning, deploying, finalized, rolled_back)
-- `messages[]`: Array of events (only with `include_messages=true`)
+- `messages[]`: Array of events (only with `include_messages`)
   - `level`: INFO | ERROR | WARNING
   - `message`: Event text
   - `timestamp`: Epoch milliseconds
 
 ### Navigation
-- **→ scope**: `scope_id` → `/scope/{scope_id}`
-- **→ application**: `application_id` → `/application/{application_id}`
-- **→ release**: `release_id` → `/release/{release_id}`
-- **→ build**: `build_id` → `/build/{build_id}`
-- **→ deployment actions**: `scope_id` → `/scope/{scope_id}` → `instance_id` → `/service/{instance_id}/action`
-- **← scope**: `/deployment?scope_id={scope_id}`
+- **→ scope**: `scope_id` → `np_read {entity: "scope", id}`
+- **→ application**: `application_id` → `np_read {entity: "application", id}`
+- **→ release**: `release_id` → `np_read {entity: "release", id}`
+- **→ build**: `build_id` → `np_read {entity: "build", id}`
+- **→ deployment actions**: `scope_id` → scope → `instance_id` → `np_list {entity: "service/action", params: {serviceId: "<instance_id>"}}`
+- **← scope**: `np_list {entity: "deployment", filters: {scope_id}}`
 
 ### Example
-```bash
-np-api fetch-api "/deployment/12345?include_messages=true"
-```
+`np_list {entity: "deployment", filters: {scope_id: "<scope_id>", include_messages: true}}`, then take deployment `12345`.
 
 ### Notes
-- **ALWAYS use `?include_messages=true`** for troubleshooting
-- Without include_messages, the messages array comes empty or minimal
+- **ALWAYS get `include_messages`** for troubleshooting
+- Without it, the messages array comes empty or minimal
 - Timestamps in messages are epoch milliseconds (divide by 1000)
 - BackOff events = container crashes (critical indicator)
 - `status: finalized` does NOT mean success - review messages for errors
-- The actual deployment errors are in `/service/{scope.instance_id}/action`, not in the deployment
-- Old deployments (>30 days) may have truncated messages - use BigQuery audit logs
+- The actual deployment errors are in the actions of `scope.instance_id` (`service/action`), not in the deployment
+- Old deployments (>30 days) may have truncated messages: `np_lake_query` over the deployment history (`skills/np-lake`) is the fallback
 
 ---
 
-## @endpoint /deployment
+## @endpoint deployment (list)
 
-Lists deployments with filters.
+Lists deployments. Tool: `np_list {entity: "deployment", filters: {…}}`.
 
 ### Parameters
-- `scope_id` (query): Filter by scope
-- `application_id` (query): Filter by application
-- `deployment_group_id` (query): Filter by group
-- `status` (query): Filter by status (failed, finalized, running, etc)
-- `sort` (query): Sort results (e.g., `created_at:desc` for most recent first)
-- `limit` (query): Maximum results (default 30)
-- `offset` (query): For pagination
+Declared by the server: `scope_id` (up to 10 comma-separated), `application_id` (one value),
+`include_messages`, `limit` (default 30), `offset`. The original also used `status`,
+`sort` (e.g. `created_at:desc`) and `deployment_group_id`: these are not declared, so they are ignored and
+reported back. From the result, filter by `status` and `deployment_group_id` and order by `created_at` yourself.
 
 ### Response
 ```json
-{
-  "paging": {"total": 150, "offset": 0, "limit": 30},
-  "results": [...]
-}
+{"paging": {"total": 150, "offset": 0, "limit": 30}, "results": [...]}
 ```
 
 ### Example
-```bash
-np-api fetch-api "/deployment?scope_id={scope_id}&limit=50"
-np-api fetch-api "/deployment?application_id={app_id}&status=failed&limit=50"
-
-# Get most recent deployments first (useful for finding in-progress deployments)
-np-api fetch-api "/deployment?scope_id={scope_id}&sort=created_at:desc&limit=20"
-```
+- `np_list {entity: "deployment", filters: {scope_id: "<scope_id>", limit: 50}}`
+- Failed ones of an application: `np_list {entity: "deployment", filters: {application_id: "<app_id>", limit: 50}}`, keep `status: failed`
+- Most recent first (to find in-progress ones): `np_list {entity: "deployment", filters: {scope_id: "<scope_id>", limit: 20}}`, order by `created_at` descending. If `paging.total` exceeds the page, use `offset` to reach the newest, or `np_lake_query`.
 
 ### Notes
-- Use `sort=created_at:desc` to get most recent deployments first
 - In-progress deployments (`running`, `deploying`, etc.) are the most recent ones
-- To verify stale instances, compare instance `deployment_id` vs scope's `active_deployment`
+- To verify stale instances, compare instance `deployment_id` vs the scope's `active_deployment` (instances: `needs CLI`, see `telemetry.md`)
 
 ---
 
-## @endpoint /deployment_group
+## @endpoint deployment_group (read)
 
-Gets details of a deployment group (multi-scope deploys).
+Gets details of a deployment group (multi-scope deploys). Tool:
+`np_read {entity: "deployment_group", id}`; list by application: `np_list {entity: "deployment_group", filters: {application_id}}`.
 
 ### Parameters
-- `id` (query, required): Group ID - **uses query param, NOT path param**
-- `application_id` (query, required): Application ID
+- `id` (path in the server's catalog): Group ID. The original documented `id` and `application_id`
+  as **query** params of the list, not a path param; the catalog has the read by `id`.
+  If `np_read` fails, use the list with `application_id` and take the group by `id`.
+- `application_id` (query): Application ID
 
 ### Response
 - `id`: Group ID
@@ -105,13 +96,4 @@ Gets details of a deployment group (multi-scope deploys).
 - `deployments_amount`: Number of deployments in the group
 
 ### Navigation
-- **→ deployments**: `/deployment?deployment_group_id={id}&application_id={app_id}`
-
-### Example
-```bash
-np-api fetch-api "/deployment_group?id=12346&application_id=4"
-```
-
-### Notes
-- Uses **query parameters** (id, application_id), NOT path parameters
-- To see group deployments: `/deployment?deployment_group_id={id}`
+- **→ deployments**: `np_list {entity: "deployment", filters: {application_id}}`, keep those with `deployment_group_id` = the group id (that filter is not declared)

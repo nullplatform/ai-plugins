@@ -1,54 +1,41 @@
 # Post-Generation Checks
 
-`validate_generated.sh` corre después de que Claude generó los archivos del agente, para verificar que el agente cumple las convenciones esperadas. Si alguna validación falla, deja el state file en `phase: validation` con la lista de issues; si todas pasan, lo marca como `phase: complete`.
+The original runs `validate_generated.sh` (with `shellcheck`) on the files it wrote. Here nothing is written to disk and no script can run (`needs CLI: shellcheck, chmod, local files`), so **you review the generated content yourself** against the checklist below, before handing it to the user. If everything passes, set **Current phase** to `complete`; otherwise leave it at `validation` with the list of issues.
 
-El script vive en este meta-skill (no en el agente generado): `${CLAUDE_PLUGIN_ROOT}/skills/np-governance-agent-builder/scripts/validate_generated.sh`. Se invoca contra el directorio del agente nuevo en el proyecto del usuario.
-
-## Invocación
-
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-governance-agent-builder/scripts/validate_generated.sh \
-  .claude/skills/np-governance-agent-<name> \
-  --state-file .claude/state/agent-<name>.md
-```
+The user can run the original `validate_generated.sh <skill-dir> --state-file <path>` from the `np-governance-agent-builder` skill of the installed plugin after saving the files.
 
 ## Checklist
 
 | # | Check | Failure mode |
 |---|-------|--------------|
-| 1 | `SKILL.md` tiene frontmatter con `name:` y `description:` | Falla si no |
-| 2 | `SKILL.md` `name:` matchea `np-governance-agent-<slug>` | Falla si no |
-| 3 | Todos los scripts en `scripts/` tienen un shebang que termina en `bash` | Falla si no |
-| 4 | Todos los scripts son ejecutables (`-x`) | Auto-fix con `chmod +x` |
-| 5 | `shellcheck` pasa en todos los `.sh` | Warning si shellcheck no instalado, warning si reporta issues |
-| 6 | El skill está bajo `.claude/skills/` (no dentro de este repo) | Warning si no — el agente debería vivir en el proyecto del usuario |
-| 7 | Existe `scripts/_lib.sh` (discovery helper) | Warning si no — sin él el agente no puede encontrar `np-governance-action-items` en runtime |
-| 8 | Ningún script generado contiene `curl ` directo (excepto comments) | Falla si encuentra |
-| 9 | `user_metadata` contiene escalares o arrays de escalares (no objetos anidados) | Warning si encuentra objetos anidados |
-| 10 | `detect.sh` (si existe) llama a `search_action_items_by_metadata.sh` o `reconcile_action_items.sh` antes de `create_action_item.sh` | Warning si no — fuerza idempotency |
-| 11 | El state file existe en la ruta pasada con `--state-file` | Falla si no |
-| 12 | El state file pasa a `phase: complete` cuando todas las validaciones pasan | Auto-marca |
+| 1 | `SKILL.md` has frontmatter with `name:` and `description:` | Fail |
+| 2 | `SKILL.md` `name:` matches `np-governance-agent-<slug>` | Fail |
+| 3 | Every script in `scripts/` starts with a shebang ending in `bash` | Fail |
+| 4 | Every script is executable | Tell the user to run `chmod +x .claude/skills/np-governance-agent-<slug>/scripts/*.sh` |
+| 5 | Scripts are shellcheck-clean | Cannot run here: read the scripts for quoting and `set -e` mistakes; tell the user to run `shellcheck -x` |
+| 6 | The skill target is under `.claude/skills/` (not inside the plugin repo) | Warning |
+| 7 | `scripts/_lib.sh` exists (discovery helper) | Warning: without it the agent cannot find `np-governance-action-items` at runtime |
+| 8 | No generated script contains a direct `curl` (comments aside) | Fail |
+| 9 | `user_metadata` holds scalars or arrays of scalars, no nested objects | Warning |
+| 10 | `detect.sh` (if any) calls `search_action_items_by_metadata.sh` or `reconcile_action_items.sh` before `create_action_item.sh` | Warning: forces idempotency |
+| 11 | The state block is complete (no `<pending>` left in the sections that apply) | Fail |
+| 12 | **Current phase** moves to `complete` when all checks pass | Set it |
 
-**No se chequea** `bundles.json` ni `permissions.json` — el agente generado vive en el proyecto del usuario, no en este repo. Esos archivos pertenecen al plugin `np-governance` y no se tocan durante la generación.
+The plugin repo's `bundles.json` and `permissions.json` are not checked: the generated agent lives in the user's project.
 
-## Cuándo correr
+## When to run
 
-`validate_generated.sh` se invoca:
+1. By the wizard as its last step, after producing the agent files.
+2. By the user, on their machine, after editing the generated agent (original script).
 
-1. Automáticamente por el wizard como último paso, después de que Claude escribió los archivos del agente nuevo
-2. Manualmente por el usuario después de modificar el agente generado
-3. En un commit hook del proyecto del usuario (opcional)
+## On failure
 
-## Manejo de fallas
+1. Print the issues.
+2. Leave the state block at `phase: validation` (not `complete`).
+3. Offer the user:
+   - "Try to auto-fix what I can and re-review" (regenerate the affected files)
+   - "Show me the failing files"
+   - "Discard the generation" (the user deletes `.claude/skills/np-governance-agent-<name>/`; nothing was written by this server)
+   - "Leave as-is, I'll fix manually"
 
-Si la validación falla:
-
-1. El wizard imprime los errores
-2. Deja el state file en `phase: validation` (no `complete`)
-3. Ofrece opciones al usuario:
-   - "Try to auto-fix what I can and re-run validation"
-   - "Open the failing files for me to inspect"
-   - "Rollback the generation (delete the .claude/skills/np-governance-agent-<name>/ directory)"
-   - "Leave as-is — I'll fix manually"
-
-El estado `validation` permite re-runs del validate sin tener que correr todo el wizard de nuevo.
+The `validation` phase allows re-reviews without re-running the whole wizard.

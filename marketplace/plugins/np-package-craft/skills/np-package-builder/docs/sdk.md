@@ -61,7 +61,7 @@ action result comes back.
 ## Auth
 
 The SDK exchanges the worker's `NP_API_KEY` for a token
-(`POST /token`), caches it until expiry. Workers get the key injected by the
+and caches it until expiry. Workers get the key injected by the
 agent automatically — never bake keys into images.
 
 ## Action-spec annotations (closed vocabulary)

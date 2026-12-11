@@ -1,221 +1,198 @@
 # Custom Actions
 
-Ejecutar acciones custom definidas en un service specification o link specification.
+Run custom actions defined in a service specification or link specification.
 
-Las **custom actions** permiten a los developers operar componentes de infraestructura de manera
-auditada, con aprobaciones y limitando el alcance a comandos especificos definidos por el platform team.
+**Custom actions** let developers operate infrastructure components in an audited way, with approvals, limited to the specific commands the platform team defined.
 
-## Tipos de action specifications
+## Action specification types
 
-| Tipo | Proposito | Visible en "Run action" | Quien la ejecuta |
-|------|-----------|------------------------|-------------------|
-| `create` | Provisionar el recurso al crearlo | No | Cliente al crear service/link |
-| `update` | Actualizar configuracion del recurso | No | Cliente al actualizar |
-| `delete` | Destruir el recurso al eliminarlo | No | Cliente al eliminar |
-| `custom` | Operaciones ad-hoc definidas por el platform team | **Si** | Developer bajo demanda |
+| Type | Purpose | Visible in "Run action" | Who runs it |
+|------|---------|------------------------|-------------|
+| `create` | Provision the resource on creation | No | Client when creating a service/link |
+| `update` | Update the resource configuration | No | Client when updating |
+| `delete` | Destroy the resource on deletion | No | Client when deleting |
+| `custom` | Ad-hoc operations defined by the platform team | **Yes** | Developer on demand |
 
-Solo las de tipo `custom` aparecen en el dropdown "Run action" del frontend y son las que
-el developer puede ejecutar en cualquier momento.
+Only `custom` ones appear in the frontend "Run action" dropdown; those are what the developer can run any time.
 
-## Donde pueden existir custom actions
+## Where custom actions can exist
 
-- **A nivel de servicio**: definidas en el `service_specification`. Se ejecutan con `POST /service/{id}/action`.
-  Ejemplo: "Run DML Query", "Run DDL Query" en un Postgres DB.
-- **A nivel de link**: definidas en la `link_specification`. Se ejecutan con `POST /link/{id}/action`.
-  Solo disponibles si la link specification tiene custom action specs configuradas.
+- **Service level**: defined in the `service_specification`. Run with `np_create {entity: "service/action", params: {serviceId}}`. Example: "Run DML Query", "Run DDL Query" on a Postgres DB.
+- **Link level**: defined in the `link_specification`. Run with `np_create {entity: "link/action", params: {linkId}}`. Only available if the link specification has custom action specs.
+
+Writes go through only if this connection's token allows them. Confirm with the user first.
 
 ---
 
-## @action POST /service/{id}/action (custom)
+## @action Run a custom action on a service
 
-Ejecuta una custom action sobre un servicio.
+Runs a custom action on a service.
 
-### Flujo obligatorio
+### Mandatory flow
 
-> **IMPORTANTE**: Este flujo usa `/np-lake` y `/np-api fetch-api` para LECTURA (discovery, pasos 0-3)
-> y `/np-developer-actions exec-api` para ESCRITURA (paso 6). NUNCA usar `curl` ni
-> `/np-api` para operaciones POST.
+> Discovery (steps 0-3) uses `np_lake_query` / `np_read` / `np_list`. The write (step 6) uses `np_create`.
 
-#### Paso 0: Buscar servicio por nombre (np-lake)
+#### Step 0: Find the service by name (lake)
 
-Si el usuario dice "ejecutar query en mi postgres" o da un nombre en lugar de un ID:
+If the user says "run a query on my postgres" or gives a name instead of an id:
 
 ```sql
 SELECT s.id, s.name, s.status, ss.name AS spec_name
 FROM services_services AS s FINAL
 JOIN services_service_specifications AS ss FINAL ON s.specification_id = ss.id
 WHERE s._deleted = 0 AND s.deleted_at IS NULL
-AND (s.name ILIKE '%postgres%' OR ss.name ILIKE '%postgres%')
+AND (s.name ILIKE {term:String} OR ss.name ILIKE {term:String})
 LIMIT 10
 ```
 
-Ejecutar via `/np-lake`. Si np-lake no esta disponible, el usuario debe proporcionar el service_id.
+Run with `np_lake_query {sql, params: {term: "%postgres%"}}`. If the lake is unavailable, the user must give the service_id.
 
-#### Paso 1: Obtener datos del servicio
+#### Step 1: Service data
 
-```bash
-np-api fetch-api "/service/<service_id>"
-```
+`np_read {entity: "service", id: "<service_id>"}`
 
-Del response obtener `specification_id` (service specification ID).
+From the response take `specification_id` (the service specification id).
 
-#### Paso 2: Listar action specifications disponibles
+#### Step 2: List available action specifications
 
-```bash
-np-api fetch-api "/service_specification/<spec_id>/action_specification"
-```
+`np_list {entity: "service_specification/action_specification", params: {serviceSpecificationId: "<spec_id>"}}`
 
-Filtrar las de `type: "custom"`. Estas son las que el developer puede ejecutar.
+Keep those with `type: "custom"`: these are what the developer can run.
 
-Mostrar al usuario las acciones disponibles con:
+Show the user the available actions:
 
-| # | Nombre | Slug | Parametros requeridos |
-|---|--------|------|----------------------|
+| # | Name | Slug | Required parameters |
+|---|------|------|---------------------|
 
-Donde:
-- **Nombre**: `name` de la action specification
-- **Slug**: `slug` (se usa como `name` en el POST)
-- **Parametros requeridos**: campos `required` del `parameters.schema`
+Where:
+- **Name**: `name` of the action specification
+- **Slug**: `slug` (used as `name` in the create)
+- **Required parameters**: `required` fields of `parameters.schema`
 
-Si solo hay una custom action disponible y el usuario ya indico cual quiere, saltar al paso 4.
+If only one custom action exists and the user already said which, skip to step 4.
 
-#### Paso 3: Preguntar al usuario que accion ejecutar
+#### Step 3: Ask which action to run
 
-Usando `AskUserQuestion`, mostrar las custom actions disponibles (max 4 opciones).
+Ask the user, listing the custom actions (max 4 options).
 
-#### Paso 4: Obtener parametros de la accion
+#### Step 4: Action parameters
 
-Del `parameters.schema` de la action specification elegida, extraer:
-- **Campos requeridos** (`required[]`): el usuario debe completarlos
-- **Campos opcionales**: mostrar con sus defaults
-- **Tipo de cada campo**: string, boolean, number, object, array, enum
+From the chosen action specification's `parameters.schema`, take:
+- **Required fields** (`required[]`): the user must fill them
+- **Optional fields**: show with their defaults
+- **Type of each field**: string, boolean, number, object, array, enum
 
-Presentar los campos al usuario y pedir valores. Si hay `uiSchema`, usarlo como guia
-para la presentacion (ej: `"multi": true` indica un textarea).
+Present the fields and ask for values. If there is a `uiSchema`, use it as a presentation guide (e.g. `"multi": true` means a textarea).
 
-#### Paso 5: Confirmar con el usuario
+#### Step 5: Confirm with the user
 
-Mostrar:
-- **QUE**: `POST /service/{service_id}/action` con body completo
-- **POR QUE**: "Para ejecutar la accion X en el servicio Y con parametros Z"
+Show:
+- **WHAT**: `np_create {entity: "service/action", params: {serviceId}}` with the full body
+- **WHY**: "To run action X on service Y with parameters Z"
 
-Pedir confirmacion explicita.
+Ask for explicit confirmation.
 
-#### Paso 6: Ejecutar
+#### Step 6: Execute
 
-```bash
-action-api.sh exec-api --method POST --data '{
+`np_create {entity: "service/action", params: {serviceId: "<service_id>"}, body}`:
+
+```json
+{
   "name": "<action_slug>",
   "specification_id": "<action_spec_id>",
-  "parameters": { <valores_de_los_parametros> }
-}' "/service/<service_id>/action"
+  "parameters": { <parameter values> }
+}
 ```
 
-Campos del body:
-- `name` (string, required): slug de la action specification (ej: "run-dml-query")
-- `specification_id` (uuid, required): ID de la action specification de tipo `custom`
-- `parameters` (object, required): valores de los campos de `parameters.schema`
+Body fields:
+- `name` (string, required): slug of the action specification (e.g. "run-dml-query")
+- `specification_id` (uuid, required): id of the `custom` action specification
+- `parameters` (object, required): values for the `parameters.schema` fields
 
-#### Paso 7: Verificar resultado
+#### Step 7: Verify
 
-La action pasa por: `pending` → `in_progress` → `success` o `failed`.
+The action goes `pending` → `in_progress` → `success` or `failed`.
 
-```bash
-# Polling del status (esperar ~15 segundos entre intentos)
-np-api fetch-api "/service/<service_id>/action/<action_id>"
-```
+Poll (wait ~15 seconds between attempts):
+`np_read {entity: "service/action", params: {serviceId: "<service_id>", id: "<action_id>"}}`
 
-Si `status: "success"`:
-- Mostrar `results` al usuario (contiene los valores de salida definidos en `results.schema`)
+If `status: "success"`:
+- Show `results` to the user (the output values defined in `results.schema`)
 
-Si `status: "failed"`:
-- Consultar con messages para diagnosticar:
+If `status: "failed"`:
+- Read it again with messages to diagnose. `np_read` takes no query params, so list instead:
+  `np_list {entity: "service/action", params: {serviceId: "<service_id>"}, filters: {id: "<action_id>", include_messages: true}}`
+- The messages hold the agent's logs (line by line of the script it ran)
+- Look for lines with `error:` to find the cause
 
-```bash
-np-api fetch-api "/service/<service_id>/action/<action_id>?include_messages=true"
-```
-
-- Los messages contienen logs del agente (linea por linea del script que ejecuto)
-- Buscar lineas con `error:` para identificar la causa del fallo
-
-### Body tipico
+### Typical body
 
 ```json
 {
   "name": "<action-slug>",
   "specification_id": "<action-spec-uuid>",
   "parameters": {
-    "campo1": "valor1",
-    "campo2": true
+    "field1": "value1",
+    "field2": true
   }
 }
 ```
 
-### Respuesta
+### Response
 
-- `id`: UUID de la action creada
+- `id`: UUID of the created action
 - `status`: `pending` → `in_progress` → `success` | `failed`
-- `parameters`: los parametros enviados
-- `results`: los valores de salida (definidos por `results.schema` de la action spec)
-- `created_by`: ID del usuario que la creo
+- `parameters`: the parameters sent
+- `results`: output values (defined by the action spec `results.schema`)
+- `created_by`: id of the user who created it
 - `created_at` / `updated_at`: timestamps
 
-### Notas
+### Notes
 
-- Las custom actions NO afectan el status del service/link parent (a diferencia de create/update/delete)
-- El `name` del POST body es el `slug` de la action spec, no un nombre libre
-- Los `parameters` deben cumplir con el `parameters.schema` de la action spec
-- Los `results` siguen el `results.schema` de la action spec
-- El agente ejecuta un script especifico por action (ej: `postgres-db/service/run-dml-query`)
-- El agente puede crear pods efimeros en K8s para ejecutar la accion (ConfigMap + Secret + Pod)
-- El tiempo de ejecucion varia segun la accion (tipicamente 10-30 segundos)
-- Las custom actions son auditables: quedan registradas con quien las ejecuto y cuando
-
----
-
-## @action POST /link/{id}/action (custom)
-
-Ejecuta una custom action sobre un link.
-
-### Flujo obligatorio
-
-Identico al flujo de servicio pero:
-
-1. Obtener la `specification_id` del link (link specification ID)
-2. Consultar action specifications de la link specification:
-
-```bash
-np-api fetch-api "/link_specification/<link_spec_id>/action_specification"
-```
-
-3. Filtrar por `type: "custom"`
-4. Ejecutar contra el endpoint del link:
-
-```bash
-action-api.sh exec-api --method POST --data '{
-  "name": "<action_slug>",
-  "specification_id": "<action_spec_id>",
-  "parameters": { ... }
-}' "/link/<link_id>/action"
-```
-
-### Notas
-
-- No todas las link specifications tienen custom actions
-- Si no hay custom actions, el boton "Run action" del link aparece deshabilitado en la UI
+- Custom actions do NOT affect the parent service/link status (unlike create/update/delete)
+- The create `name` is the action spec `slug`, not a free name
+- `parameters` must satisfy the action spec `parameters.schema`
+- `results` follow the action spec `results.schema`
+- The agent runs a specific script per action (e.g. `postgres-db/service/run-dml-query`)
+- The agent may create ephemeral pods in K8s to run the action (ConfigMap + Secret + Pod)
+- Execution time varies by action (typically 10-30 seconds)
+- Custom actions are auditable: who ran them and when is recorded
 
 ---
 
-### Historial de acciones ejecutadas (np-lake)
+## @action Run a custom action on a link
 
-Ver acciones previas sobre un servicio o link:
+Runs a custom action on a link.
+
+### Mandatory flow
+
+Identical to the service flow but:
+
+1. Take the link's `specification_id` (link specification id): `np_read {entity: "link", id: "<link_id>"}`
+2. Read the link specification's action specifications:
+   `np_list {entity: "link_specification/action_specification", params: {linkSpecificationId: "<link_spec_id>"}}`
+3. Keep those with `type: "custom"`
+4. Run against the link:
+   `np_create {entity: "link/action", params: {linkId: "<link_id>"}, body: {"name": "<action_slug>", "specification_id": "<action_spec_id>", "parameters": {...}}}`
+5. Verify: `np_read {entity: "link/action", params: {linkId, id: "<action_id>"}}`; for messages, `np_list {entity: "link/action", params: {linkId}, filters: {id: "<action_id>", include_messages: true}}`
+
+### Notes
+
+- Not every link specification has custom actions
+- If there are none, the link's "Run action" button is disabled in the UI
+
+---
+
+### History of executed actions (lake)
+
+Previous actions on a service or link:
 
 ```sql
 SELECT id, name, slug, status, created_at
 FROM services_actions FINAL
 WHERE _deleted = 0 AND deleted_at IS NULL
-AND service_id = '{service_uuid}'
+AND service_id = {service_uuid:String}
 ORDER BY created_at DESC LIMIT 10
 ```
 
-Para acciones sobre un link, reemplazar `service_id` por `link_id = '{link_uuid}'`.
+For a link, replace `service_id` with `link_id = {link_uuid:String}`.

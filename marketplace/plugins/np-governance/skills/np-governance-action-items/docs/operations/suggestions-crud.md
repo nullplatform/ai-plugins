@@ -1,165 +1,88 @@
 # Suggestions CRUD
 
-Scripts para gestionar suggestions. Endpoints anidados bajo `/governance/action_item/:id/suggestions`.
+Suggestions are nested under their action item (entity `action_item/suggestions`). Writes need this connection's token to allow them; confirm with the user first.
 
-## list_suggestions.sh
+Path params: list and create take `id` (the action item id); read, patch and the transition entities take `actionItemId` and `id` (the suggestion id).
 
-```bash
-list_suggestions.sh \
-  --action-item-id <ai_id> \
-  [--status pending|approved|applied|failed|rejected|expired] \
-  [--owner <executor_id>] \
-  [--created-by <agent_id>] \
-  [--offset 0] [--limit 25]
-```
+## List
 
-## get_suggestion.sh
+`np_list {entity: "action_item/suggestions", params: {id: <ai_id>}}`
 
-```bash
-get_suggestion.sh \
-  --action-item-id <ai_id> \
-  --suggestion-id <s_id>
-```
+The public operation declares no query filters. Narrow from the result: take the suggestions whose `status` is `pending|approved|applied|failed|rejected|expired`, whose `owner` is `<executor_id>`, or whose `created_by` is `<agent_id>`.
 
-## create_suggestion.sh
+## Get
 
-```bash
-create_suggestion.sh \
-  --action-item-id <ai_id> \
-  --owner "executor:pr-creator" \
-  [--created-by "agent:vuln-scanner"] \
-  [--confidence 0.95] \
-  [--description "..."] \
-  [--metadata '{"action_type":"...","..."}'] \
-  [--user-metadata '{"target_branch":"main",...}'] \
-  [--user-metadata-config '{"target_branch":{"label":"...","type":"string"}}'] \
-  [--expires-at 2024-12-31T00:00:00Z]
-```
+`np_read {entity: "action_item/suggestions", params: {actionItemId: <ai_id>, id: <s_id>}}`
 
-**Validations**:
-- `user_metadata` acepta scalars (string/number/boolean/null) o arrays de scalars. Anidar objetos da 400 (validado solo en el PATCH sin `status`; el create no valida esto).
-- `owner` es requerido. `created_by` es opcional: la API resuelve la identidad a partir del token y solo lo honra para llamadores con derechos de delegación; si no, se ignora y se registra la identidad del token.
+## Create
 
-## update_suggestion.sh
+`np_create {entity: "action_item/suggestions", id: <ai_id>, body: {owner, confidence?, description?, metadata?, user_metadata?, user_metadata_config?, expires_at?}}`
 
-PATCH genérico para cualquier campo (incluido status). Para cambios de status preferir los scripts específicos.
+Example body: `{owner: "executor:pr-creator", confidence: 0.95, metadata: {action_type: "..."}, user_metadata: {target_branch: "main"}, user_metadata_config: {target_branch: {label: "...", type: "string"}}, expires_at: "2024-12-31"}`. `expires_at` is a date in the public OpenAPI.
 
-```bash
-update_suggestion.sh \
-  --action-item-id <ai_id> \
-  --suggestion-id <s_id> \
-  [--description "..."] \
-  [--metadata '{...}'] \
-  [--user-metadata '{...}'] \
-  [--confidence 0.85] \
-  [--status approved|rejected|applied|failed] \
-  [--execution-result '{"success":true,...}']
-```
+Validations:
+- `user_metadata` accepts scalars (string/number/boolean/null) or arrays of scalars. Nested objects give 400 (validated only on the PATCH without `status`; create does not validate it).
+- `owner` is required. The creator always comes from the token (`created_by` is only honored for callers with delegation rights).
 
-El comportamiento de `user_metadata` depende de si el PATCH incluye `--status`:
+## Update `user_metadata` / retry
 
-- **Sin `--status`** (edición de campos): `user_metadata` se **reemplaza** por completo. Mandar `{"key1":"new"}` borra las demás claves — para conservar el resto, incluí el objeto completo.
-- **Con `--status`** (transición): `user_metadata` se **mergea** (solo cambian las claves que mandes), pero en ese mismo request `--description`, `--confidence` y `--expires-at` se **ignoran** (el path de cambio de status solo aplica `user_metadata`, `metadata` y `execution_result`). Hacé la edición de campos en un PATCH aparte, sin `--status`.
+`np_patch {entity: "action_item/suggestions", params: {actionItemId, id}, body}`. The public operation accepts `status: "approved"` (retry a failed one) and `user_metadata`.
 
-## approve_suggestion.sh
+`user_metadata` depends on whether the PATCH carries `status`:
+- **Without `status`** (field edit): `user_metadata` is **replaced** entirely. Sending `{"key1":"new"}` deletes the other keys; send the whole object to keep them.
+- **With `status`** (transition): `user_metadata` is **merged** (only the keys you send change), but `description`, `confidence` and `expires_at` in that request are **ignored**. Edit fields in a separate PATCH without `status`.
 
-```bash
-approve_suggestion.sh --action-item-id <ai_id> --suggestion-id <s_id>
-```
+## Approve
 
-Equivale a `PATCH ... {"status": "approved"}`. Solo válido desde `pending` o `failed`.
+`np_create {entity: "action_item/suggestions/approve", params: {actionItemId, id}, body: {}}`
 
-## reject_suggestion.sh
+Only from `pending` or `failed`. (Same effect as a PATCH with `status: "approved"`.)
 
-```bash
-reject_suggestion.sh --action-item-id <ai_id> --suggestion-id <s_id>
-```
+## Reject
 
-Equivale a `PATCH ... {"status": "rejected"}`. Solo válido desde `pending`. Es terminal.
+`np_create {entity: "action_item/suggestions/reject", params: {actionItemId, id}, body: {}}`
 
-## mark_suggestion_applied.sh
+Only from `pending`. Terminal.
 
-```bash
-mark_suggestion_applied.sh \
-  --action-item-id <ai_id> \
-  --suggestion-id <s_id> \
-  --execution-result '{"success":true,"message":"PR #456 created","details":{"pr_url":"https://..."}}'
-```
+## Mark applied
 
-Solo válido desde `approved`. Es terminal. El executor lo llama después de ejecutar exitosamente.
+`np_create {entity: "action_item/suggestions/applied", params: {actionItemId, id}, body: {execution_result: {success: true, message: "PR #456 created", details: {pr_url: "https://..."}}}}`
 
-## mark_suggestion_failed.sh
+Only from `approved`. Terminal. The executor calls it after a successful run.
 
-```bash
-mark_suggestion_failed.sh \
-  --action-item-id <ai_id> \
-  --suggestion-id <s_id> \
-  --execution-result '{"success":false,"message":"Tests failed","details":{"error":"3 tests failed"}}'
-```
+## Mark failed
 
-Solo válido desde `approved`. NO es terminal — se puede pasar a `approved` con `retry_suggestion.sh`.
+`np_create {entity: "action_item/suggestions/failed", params: {actionItemId, id}, body: {execution_result: {success: false, message: "Tests failed", details: {error: "3 tests failed"}}}}`
 
-## retry_suggestion.sh
+Only from `approved`. NOT terminal: it can go back to `approved` with the retry.
 
-```bash
-retry_suggestion.sh \
-  --action-item-id <ai_id> \
-  --suggestion-id <s_id> \
-  [--user-metadata '{"retry_attempt":"2"}']
-```
+## Retry
 
-Equivale a `PATCH ... {"status": "approved"}` desde `failed`. El user_metadata opcional permite ajustar parámetros para el retry.
+`np_patch {entity: "action_item/suggestions", params: {actionItemId, id}, body: {status: "approved", user_metadata?: {retry_attempt: "2"}}}`
 
-## find_approved_suggestions.sh ⭐
+`failed` → `approved`. The optional `user_metadata` adjusts parameters for the retry.
 
-Helper para executor agents: busca todas las suggestions en `approved` para un owner específico.
+## Find approved suggestions (executor helper)
 
-```bash
-find_approved_suggestions.sh \
-  --owner "executor:pr-creator" \
-  --nrn "organization=1" \
-  [--limit-action-items 100]
-```
+All `approved` suggestions of one owner:
 
-Output: array JSON de `[{action_item, suggestion}, ...]`. Hace paginación interna.
+1. `np_list {entity: "action_item", filters: {nrn, status: "open", limit: 100}}`, paging with `offset` until you have every item.
+2. For each item, `np_list {entity: "action_item/suggestions", params: {id: <item id>}}`; from the result, take the suggestions with `status = "approved"` and `owner = <owner>`.
+3. Keep each match as an `{action_item, suggestion}` pair.
 
-Algoritmo:
-1. `GET /governance/action_item?nrn=...&status=open` (paginado)
-2. Para cada action item, `GET /governance/action_item/:id/suggestions?status=approved&owner=...`
-3. Acumula `{action_item, suggestion}` por cada match
+This is one call per open action item; limit the scope with `nrn` (and `created_by` if you know the detector) to keep it small.
 
-## poll_approved_suggestions.sh ⭐
+## Poll approved suggestions (one shot)
 
-One-shot polling loop. Misma lógica que `find_approved_suggestions.sh` pero con output formatted para agentes que iteran.
+Same as above. With `include failed`, also keep the suggestions in `failed` that meet the retry policy (default 3 attempts, counted from `execution_result.details.attempt`). The agent does one pass per request; repetition needs a scheduler (needs CLI: a cron or local loop).
 
-```bash
-poll_approved_suggestions.sh \
-  --owner "executor:pr-creator" \
-  --nrn "organization=1" \
-  [--include-failed]
-```
+## Check hold (executor helper)
 
-`--include-failed` también trae suggestions en `failed` que cumplan retry policy (default 3 intentos).
+Detects human hold/abort instructions in an action item's comments.
 
-## check_action_item_hold.sh ⭐
+1. `np_list {entity: "action_item/comments", params: {id: <action_item_id>}}`.
+2. Discard the auto-generated comments: those whose `author` starts with `executor:` or `agent:`. The rest are human comments.
+3. From the human comments, find those whose `content` contains (case-insensitive) any of: `abort`, `hold`, `do not execute`, `stop execution`, `cancel execution`, `skip this`, `do not apply`, `no ejecutar`, `detener`, `cancelar ejecucion`. The last one is the hold reason (`<author>: <content>`).
+4. Decision: if there is a hold reason, `should_proceed = false` and report the reason plus the human comments (most recent first) as the user instructions; otherwise proceed.
 
-Detecta si hay instrucciones humanas de hold/abort en los comentarios de un action item.
-
-```bash
-check_action_item_hold.sh --id <action_item_id>
-```
-
-Output JSON:
-```json
-{
-  "should_proceed": false,
-  "hold_reason": "user said 'do not execute'",
-  "user_instructions": "do not execute, waiting for review",
-  "comment_count": 5,
-  "human_comment_count": 2
-}
-```
-
-Keywords detectadas (case-insensitive): `abort`, `hold`, `do not execute`, `stop execution`, `cancel execution`, `skip this`, `do not apply`, `no ejecutar`, `detener`, `cancelar ejecucion`.
-
-**Importante**: el script filtra solo comentarios humanos (excluye los de `executor:*` y `agent:*` que son auto-generated). Cualquier executor debe llamarlo **antes de ejecutar** para respetar instrucciones humanas.
+**Important**: every executor must do this **before executing**, to respect human instructions. Read the comments yourself too: a keyword match can be a false positive ("hold" inside "household").

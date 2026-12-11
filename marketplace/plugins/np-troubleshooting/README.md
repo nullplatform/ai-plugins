@@ -10,7 +10,7 @@ Investigation and diagnosis of nullplatform issues
 
 ### np-api
 
-description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to api.nullplatform.com. Provides centralized API access with authentication and token management.
+description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to nullplatform. Finds the operation for a request and runs it through the nullplatform MCP tools.
 
 ### np-investigation-diagnostic
 
@@ -26,7 +26,7 @@ description: Author, link, test and read Nullplatform approval checklists, and a
 
 ### np-rules
 
-description: Shared rule and reference files consumed by other nullplatform skills via `@${CLAUDE_PLUGIN_ROOT}/skills/np-rules/{rules,references}/*.md`. This skill is a dependency container, not a user-facing skill — other skills auto-load its files through `@` file inclusion. Do not invoke directly from user intent.
+description: Shared rule and reference files that other nullplatform skills point to (`rules/`, `references/`). This skill is a dependency container, not a user-facing skill. Do not invoke directly from user intent.
 
 ## Installation
 
@@ -68,8 +68,6 @@ This plugin requires the following permissions:
   "Bash(./.claude/skills/np-api/scripts/np-api.sh:*)",
   "Bash(./.claude/skills/np-api/scripts/np-context.sh:*)",
   "Bash(./.claude/skills/np-checklist/scripts/*.sh:*)",
-  "Bash(./.claude/skills/np-lake/scripts/ch_query.sh:*)",
-  "Bash(./.claude/skills/np-lake/scripts/check_ch_auth.sh:*)",
   "Skill(np-api)",
   "Skill(np-api:*)",
   "Skill(np-checklist)",

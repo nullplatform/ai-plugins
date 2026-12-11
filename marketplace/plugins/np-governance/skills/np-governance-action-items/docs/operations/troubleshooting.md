@@ -2,125 +2,108 @@
 
 ## Auth errors (401/403)
 
-### Síntoma
+### Symptom
 ```
 {"error":"Unauthorized"} or {"error":"Forbidden: missing claim governance:..."}
 ```
 
-### Causa probable
-1. `NP_API_KEY` o `NP_TOKEN` no configurado
-2. Token expirado (NP_TOKEN tiene ~24h de vida)
-3. Token sin claims `governance:*`
-4. Token no tiene acceso al NRN del recurso
+### Probable cause
+1. The server has no session or it expired
+2. The token lacks `governance:*` claims
+3. The token has no access to the NRN of the resource
 
-### Solución
-```bash
-# Verificar auth
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/check_auth.sh
+### Fix
+Call `np_auth_status` to see whether the session is usable and which organization it is bound to. It never shows credential material, so decoding the token's claims (needs CLI: a JWT decoder) is not possible here; ask the organization admin for the permissions listed in `concepts/permissions-matrix.md`.
 
-# Inspeccionar claims del JWT (si usás NP_TOKEN)
-echo "$NP_TOKEN" | cut -d. -f2 | base64 -d 2>/dev/null | jq '.permissions // .'
+### 401 when changing `status` by PATCH/PUT
 
-# Usar API key (no expira)
-export NP_API_KEY='sk-...'
-```
+`status` is not modified through `PATCH` / `PUT`: the API denies with **401**, even if the token has `governance:action_item:update` (the auth stack maps every authorization denial to 401, not 403). Do status transitions with the action entities: `action_item/defer`, `action_item/resolve`, `action_item/reject`, `action_item/close`, `action_item/reopen` via `np_create`.
 
-Para obtener los claims de governance, pedí al admin de tu organización los permisos listados en `concepts/permissions-matrix.md`.
+### 401 on reopen / close
 
-### 401 al cambiar `status` por PATCH/PUT
-
-El `status` no se modifica vía `PATCH` / `PUT`: la API deniega con **401**, aunque el token tenga `governance:action_item:update` (el stack de auth mapea toda denegación de autorización a 401, no a 403). Las transiciones de estado se hacen con los scripts de acción: `defer_action_item.sh` / `resolve_action_item.sh` / `reject_action_item.sh` / `close_action_item.sh` / `reopen_action_item.sh`.
-
-### 401 en reopen / close
-
-`reopen` y `close` requieren sus propios claims: `governance:action_item:reopen` y `governance:action_item:close`. Sin ellos la llamada se deniega con **401** (no 403). El claim `governance:action_item:update` **no** alcanza para estas transiciones (solo sirve para editar campos de datos y agregar comentarios). Ver `concepts/permissions-matrix.md`.
+`reopen` and `close` need their own claims: `governance:action_item:reopen` and `governance:action_item:close`. Without them the call is denied with **401** (not 403). The `governance:action_item:update` claim is **not** enough for these transitions (it only edits data fields and adds comments). See `concepts/permissions-matrix.md`.
 
 ---
 
 ## Endpoint not found (404)
 
-### Síntoma
+### Symptom
 ```
-{"error":"Not Found"} on /governance/action_item
-```
-
-### Causas probables
-
-**A. El gateway aún no rutea `/governance/*`**: el deploy puede no estar completo en `api.nullplatform.com`.
-
-Verificar con:
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh "/governance/action_item?limit=1"
+{"error":"Not Found"} on any action_item call
 ```
 
-Si retorna `404 Not Found` consistentemente en `/governance/*` pero otros endpoints de `api.nullplatform.com` responden OK, el gateway todavía no deployó el ruteo para governance. Esperar el deploy o escalar al equipo. **No intentar apuntar a backends internos** — todas las llamadas deben pasar por `api.nullplatform.com` vía `np-api/scripts/fetch_np_api_url.sh`.
+### Probable causes
 
-**B. El action item no existe**: 404 en GET de un id específico significa que el id es inválido o el item fue borrado.
+**A. The governance entities answer 404 while other entities respond**: the gateway does not route the governance operations yet (the deploy may be incomplete). Verify with `np_list {entity: "action_item", filters: {limit: 1}}`. If it answers 404 consistently on governance while other entities respond OK, the gateway routing has not been deployed. Wait for the deploy or escalate to the team.
 
-**C. Categoría no encontrada al crear**: si pasás `--category-slug` y la categoría no existe en el NRN. Solución: crear con `ensure_category.sh` antes.
+**B. The action item does not exist**: 404 on an `np_read` of a specific id means the id is invalid or the item was deleted.
 
-**D. `/action_item/:id/approve` o `/deny` devuelven 404**: esos endpoints no existen en esta API. El flujo de aprobación lo completa el **servicio de aprobaciones de la plataforma**; esta API no expone approve/deny. Un consumidor solo pollea el status con `GET`. Ver `concepts/lifecycle.md`.
+**C. Category not found on create**: if you pass `category_slug` and the category does not exist in the NRN. Fix: create it with the ensure procedure (`categories-crud.md`) first.
+
+**D. Approving or denying an action item answers 404**: `action_item` has no approve or deny operation in this API. The approval flow is completed by the **platform approvals service**; this API exposes no approve/deny. A consumer only polls the status with `np_read`. See `concepts/lifecycle.md`.
 
 ---
 
 ## Validation errors (400)
 
-### Síntoma
+### Symptom
 ```
 {"error":"Validation failed: <field>"}
 ```
 
-### Casos comunes
+### Common cases
 
-**Reject sin `reason`**:
+**Reject without `reason`**:
 ```
 "error":"Validation failed: reason"
 ```
 
-`reason` es **obligatorio** al rechazar. Pasarlo siempre: `reject_action_item.sh --id <id> --reason "<justificación>"`. Un reject sin `reason` devuelve 400.
+`reason` is **required** on reject. Always pass it: `np_create {entity: "action_item/reject", id, body: {reason: "<justification>"}}`. A reject without `reason` returns 400. The public OpenAPI also states a minimum length (20 characters for reject, 10 for defer): a shorter one is also a 400.
 
-**`user_metadata` con tipos no escalares**:
+**`user_metadata` with non-scalar types**:
 ```
 "error":"user_metadata.changes: must be string, number, boolean or null"
 ```
 
-Mover el campo a `metadata` (que sí acepta objetos/arrays).
+Move the field to `metadata` (which accepts objects/arrays).
 
-**NRN inválido**:
+**Invalid NRN**:
 ```
 "error":"Invalid NRN format"
 ```
 
-NRN debe seguir el patrón `organization=N[:account=N[:namespace=N[:application=N]]]`.
+The NRN must follow `organization=N[:account=N[:namespace=N[:application=N]]]`.
 
-**Categoría con parent inválido**:
+**Category with invalid parent**:
 ```
 "error":"parent category cannot have a parent (max 2 levels)"
 ```
 
-La jerarquía es máximo 2 niveles. El parent que pasás ya tiene un parent.
+The hierarchy is at most 2 levels. The parent you passed already has a parent.
 
 **Affected resources > 50**:
 ```
 "error":"affected_resources: maximum 50 items allowed"
 ```
 
-Agrupar resources si tenés más de 50.
+Group the resources if you have more than 50.
+
+**Rejected as invalid by the tool**: `np_describe {entity, include_body_schema: true}` shows the body the operation expects.
 
 ---
 
-## Conflict (409) al crear
+## Conflict (409) on create
 
-### Síntoma
+### Symptom
 ```
 {"error":"category with this name already exists in this NRN"}
 ```
 
-### Causa
-Restricción `UNIQUE(name, nrn)` en categorías.
+### Cause
+`UNIQUE(name, nrn)` constraint on categories.
 
-### Solución
-Usar `ensure_category.sh` en lugar de `create_category.sh` directo. Search-or-create.
+### Fix
+Use the ensure procedure (search by `name`, then create) instead of a direct create. See `categories-crud.md`.
 
 ---
 
@@ -128,37 +111,37 @@ Usar `ensure_category.sh` en lugar de `create_category.sh` directo. Search-or-cr
 
 ### "Cannot transition from <state> to <state>"
 
-Las transiciones están restringidas. Ver `concepts/lifecycle.md`. Ejemplos válidos:
+Transitions are restricted. See `concepts/lifecycle.md`. Valid examples:
 - `open → resolved` ✓
 - `deferred → open` (via reopen) ✓
-- `resolved → open` ✗ (terminal — crear un item nuevo)
-- `closed → open` ✗ (terminal)
+- `resolved → open` ✗ (terminal: create a new item)
+- `closed → open`: terminal per the upstream rules; the public OpenAPI describes reopen as also accepting `closed`, so check with `np_describe {entity: "action_item/reopen"}`
 
 ### "Cannot defer: max_deferral_count reached"
 
-La categoría tiene `max_deferral_count` y el item ya alcanzó el límite. No se puede diferir más. Resolver o rechazar.
+The category has `max_deferral_count` and the item reached the limit. It cannot be deferred again. Resolve or reject.
 
 ### "Cannot defer: deferral period exceeds max_deferral_days"
 
-La fecha `--until` está más lejos de lo permitido por la categoría. Ajustar la fecha o pedir al admin que cambie el config de la categoría.
+The `defer_until` date is further than the category allows. Adjust the date or ask the admin to change the category config.
 
 ---
 
-## Item "atascado" en `pending_*`
+## Item "stuck" in `pending_*`
 
-### Síntoma
+### Symptom
 
-Un item quedó en `pending_deferral` / `pending_verification` / `pending_rejection` y no avanza.
+An item is in `pending_deferral` / `pending_verification` / `pending_rejection` and does not move.
 
-### Causa
+### Cause
 
-Hay un pedido de aprobación pendiente en el **servicio de aprobaciones de la plataforma**. La transición (`deferred` / `resolved` / `rejected`) se completa cuando el reviewer aprueba o deniega; el consumidor no puede dispararla.
+There is a pending approval request in the **platform approvals service**. The transition (`deferred` / `resolved` / `rejected`) completes when the reviewer approves or denies; the consumer cannot trigger it.
 
-### Solución
+### Fix
 
-Esta API no destraba el item: no existen endpoints approve/deny acá. Pollear el status con `get_action_item.sh` y esperar el desenlace:
-- **Aprobado** → estado final (`deferred` / `resolved` / `rejected`).
-- **Denegado o cancelado** → vuelve a `open` con un comment automático del reviewer.
+This API does not unblock the item: no approve/deny endpoints exist here. Poll the status with `np_read {entity: "action_item", id}` and wait for the outcome:
+- **Approved** → final state (`deferred` / `resolved` / `rejected`).
+- **Denied or cancelled** → back to `open` with an automatic reviewer comment.
 
 ---
 
@@ -166,48 +149,46 @@ Esta API no destraba el item: no existen endpoints approve/deny acá. Pollear el
 
 ### "Cannot approve: suggestion is in <state>"
 
-Solo se puede aprobar desde `pending` o `failed`. Si está en `applied`/`rejected`/`expired`, ya es terminal — no se puede cambiar.
+Only `pending` or `failed` can be approved. In `applied`/`rejected`/`expired` it is already terminal and cannot change.
 
 ### "user_metadata is locked in <state>"
 
-`user_metadata` solo es editable en `pending` y `failed`. En `approved`/terminales no se puede cambiar.
+`user_metadata` is only editable in `pending` and `failed`. In `approved` and the terminal states it cannot change.
 
 ### "execution_result is required for status applied|failed"
 
-Cuando reportás `applied` o `failed`, el `execution_result` (JSON con `success`, `message`, `details`) es obligatorio. Pasarlo con `--execution-result`.
+When you report `applied` or `failed`, `execution_result` (JSON with `success`, `message`, `details`) is required. Pass it in the body of `action_item/suggestions/applied` or `action_item/suggestions/failed`.
 
 ---
 
 ## Performance
 
-### "GET /governance/action_item is slow"
+### "`np_list {entity: "action_item"}` is slow"
 
-Posibles causas:
-- Querys sin filtrar por NRN (escanea toda la org)
-- `limit` muy alto (max recomendado: 100)
-- Filtros sobre `metadata.*` sin índice (depende del deployment)
+Probable causes:
+- Queries without an NRN filter (scans the whole org)
+- `limit` too high (recommended max: 100)
 
-Soluciones:
-- Siempre filtrar por NRN específico
-- Usar paginación (`offset` + `limit`)
-- Filtrar por `status` (default solo trae activos)
+Fixes:
+- Always filter by a specific NRN
+- Paginate (`offset` + `limit`)
+- Filter by `status` (default returns only active ones)
 
 ---
 
 ## Reconciliation issues
 
-### "Closed items reappear after next scan"
+### "Closed items reappear after the next scan"
 
-Si auto-cerraste un item y el scanner lo vuelve a detectar en el siguiente run, vas a crear un item nuevo (no reabrir el viejo, esa es la convención). Si estás creando duplicados:
+If you auto-closed an item and the scanner detects it again on the next run, a new item is created (the old one is not reopened; that is the convention). If you are creating duplicates:
 
-1. Verificá que el `metadata-key` realmente identifique unívocamente el problema (no usar timestamps, IDs random, etc.)
-2. Usá `--dry-run` para ver qué decisiones toma el reconciler
+1. Check that the metadata key really identifies the problem uniquely (no timestamps, random ids, etc.)
+2. Do a dry run to see what decisions the reconciler makes (`reconciliation-howto.md`)
 
 ### "Auto-closed an item I deferred"
 
-Bug. El reconciler debe respetar `deferred` (y `pending_*`). Verificar que:
-- El item tiene `created_by` igual al `--agent-id`
-- El search del reconciler incluye `deferred` en los estados vivos (debería por default)
+A bug. The reconciler must respect `deferred` (and `pending_*`). Check that:
+- The item's `created_by` equals the `agent_id`
+- The reconciler's live-item fetch includes `deferred` (it does when using `status_not_in: "resolved,rejected,closed"`)
 
-Reportar al equipo si pasa.
-
+Report it to the team if it happens.

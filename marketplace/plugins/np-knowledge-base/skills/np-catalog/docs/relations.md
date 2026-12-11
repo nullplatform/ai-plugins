@@ -46,7 +46,7 @@ reference** — name a target that does not exist yet, then fill it in. An id ca
 that.
 
 Reads **synthesize** `target` back onto the response from the stored `targetId`, so a
-`GET` hands you both keys even though only one is stored. Since relation objects
+read hands you both keys even though only one is stored. Since relation objects
 merge-patch recursively, a read-modify-write — or even a partial patch of one
 attribute — sends both back. When both arrive, the stable id wins:
 
@@ -88,20 +88,22 @@ when stub/forward references are acceptable.)
 
 ## Operating on relations
 
-```bash
-# Read the related side (shape depends on type — see table)
-catalog-api.sh GET '/instances/deployment/<id>/builds?limit=100'
+needs CLI: catalog API. Relation definitions and links are not reachable through `np_kb_read` /
+`np_kb_propose`. What they do give: the edges of a knowledge-base component, with evidence, on
+`np_kb_read {op: "get", ref}` (`edges_out` / `edges_in`), and walks with
+`np_kb_read {op: "graph", ref, direction, depth}`; to propose an edge change,
+`np_kb_propose {op: "suggest", target_kind: "edge", ...}` (a write; confirm first).
+The catalog requests, for reference:
 
-# Create-and-link a child (belongs_to / has_one / has_many): body is the NEW instance's data
-catalog-api.sh POST /instances/deployment/<id>/builds '{"build_number": 42, "status": "ok"}'
-
-# Link EXISTING instances (many_to_many only): array of ids
-catalog-api.sh POST /instances/service/<id>/tags '[{"id": "<tagId>"}, {"id": "<tagId2>"}]'
-
-# Read / update / unlink one related instance
-catalog-api.sh GET    /instances/deployment/<id>/builds/<buildId>
-catalog-api.sh PATCH  /instances/deployment/<id>/builds/<buildId> '{"status": "failed"}'
-catalog-api.sh DELETE /instances/deployment/<id>/builds/<buildId>
+```http
+GET    /instances/deployment/<id>/builds?limit=100          # read the related side (shape depends on type)
+POST   /instances/deployment/<id>/builds                    # belongs_to/has_one/has_many: body is the NEW instance's data
+       {"build_number": 42, "status": "ok"}
+POST   /instances/service/<id>/tags                         # many_to_many only: link EXISTING instances
+       [{"id": "<tagId>"}, {"id": "<tagId2>"}]
+GET    /instances/deployment/<id>/builds/<buildId>          # read / update / unlink one related instance
+PATCH  /instances/deployment/<id>/builds/<buildId>          # {"status": "failed"}
+DELETE /instances/deployment/<id>/builds/<buildId>
 ```
 
 - `:relation` in the URL is the relation's **key** as declared in
@@ -114,8 +116,8 @@ catalog-api.sh DELETE /instances/deployment/<id>/builds/<buildId>
 
 ## Filtering by relation
 
-`belongs_to` FKs are filterable when indexed: `GET '/instances/deployment?application_id=<appId>'`
-converts external ids to internal uuids automatically.
+`belongs_to` FKs are filterable when indexed: `GET /instances/deployment?application_id=<appId>`
+converts external ids to internal uuids automatically. (needs CLI: catalog API.)
 
 ## Pitfalls
 

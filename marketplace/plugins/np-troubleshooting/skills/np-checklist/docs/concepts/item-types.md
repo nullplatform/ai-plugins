@@ -16,7 +16,7 @@ Each item answers two questions:
 | `id` | Required. Matches `^[a-z][a-z0-9_]{0,63}$`. Unique among its siblings (keep it unique across the whole specification: the expression and `applies_when` address ids globally) |
 | `type` | Required: `condition`, `manual`, `external` or `group` |
 | `behavior` | Required: `gate`, `informational` or `override` |
-| `title` | Required, non-empty. What people read in the list. Wording rules: "Titles and names" in `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/specifications-crud.md` |
+| `title` | Required, non-empty. What people read in the list. Wording rules: "Titles and names" in `docs/operations/specifications-crud.md` |
 | `description` | Markdown shown under the title. Write guidance for someone without your context |
 | `severity` | `critical`, `major`, `minor` or `info`. It changes how the item is presented and reported, never the outcome |
 | `visibility` | `visible` (default) or `hidden`: see "Visibility" |
@@ -49,7 +49,7 @@ branches. Operators and values stay as they are, and `$elemMatch` sub-paths are 
 
 Compare the field you mean: `build.metadata.coverage` holds an object, so `{ "$gte": 80 }` on it never matches. Address
 `build.metadata.coverage.lines.percent`. What the context holds per action: the approvals documentation for policies. On
-`scope:write` the `scope` is the scope as the request would leave it: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/model.md`.
+`scope:write` the `scope` is the scope as the request would leave it: `docs/concepts/model.md`.
 
 A condition may also show what it read: see "Show results in the runner".
 
@@ -64,8 +64,8 @@ comment. Keys:
 - `validations`: rules (or external checks) on the answer. They decide who may answer.
 - `show_results_of`: see "Show results in the runner".
 
-Who may answer, the form, the rules and the external validations: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/inputs-and-validations.md`. Answering,
-rejecting and withdrawing: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/manual-approvals.md`.
+Who may answer, the form, the rules and the external validations: `docs/concepts/inputs-and-validations.md`. Answering,
+rejecting and withdrawing: `docs/operations/manual-approvals.md`.
 
 ### `external`
 
@@ -113,7 +113,7 @@ say who may grant it with `validations`: an override with none on the `actor` ca
 the requester included.
 
 - **One failed gate is enough.** The derived expression is `(g1 AND g2) OR o1`: any gate that does not pass makes the override
-  relevant, and the others need not fail. What the run does then: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/aggregation.md`.
+  relevant, and the others need not fail. What the run does then: `docs/concepts/aggregation.md`.
 - **Only top-level overrides count.** The run reads overrides at the top level of `items`. An override nested in a group never
   makes the run `pending_override` or `approve_with_override`.
   - Inside a group with `aggregation: any`, an override child is a save error (`group.aggregation.any_with_override`).
@@ -122,7 +122,7 @@ the requester included.
   - An override whose `applies_when` reads other items and sits below the first level saves with the warning
     `item.applies_when.override.nested`.
   - To give the run override semantics, declare the override at the top level.
-- **A custom aggregation expression ignores overrides.** See `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/aggregation.md`.
+- **A custom aggregation expression ignores overrides.** See `docs/concepts/aggregation.md`.
 - A hidden override is refused: `item.visibility.override`.
 
 ### `informational` levels
@@ -196,7 +196,7 @@ context carries `deployment_group` and `deployments[]`. On such a run:
   `group_title` and `group_description`. The inferred expansion always aggregates with `all`.
 - A single deploy is unchanged, and so is a deployment run: they never expand.
 - A group whose deployments are gated by different checklist actions expands inside each entry, over that entry's deployments
-  only: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/modes.md`.
+  only: `docs/concepts/modes.md`.
 
 ```json
 {
@@ -225,7 +225,7 @@ security_signoff           type group, aggregation all, fan_out { source: deploy
   asks for one sign-off per child and validates against its deployment. A title with placeholders renders per child.
 - On a composite run every id carries the entry prefix too: `s1__security_signoff` and `s1__security_signoff__501`.
 - Dispatch, results, answers and retries address each **child** by its own id. The group's id is not answerable: sign the
-  children (`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/manual-approvals.md`).
+  children (`docs/operations/manual-approvals.md`).
 - The snapshot does not mark which groups were expanded. Compare it with the specification's `definition`.
 - A dry run predicts such an item flat, against the group's context, without expanding it, so a preview can approve where the
   run fails.
@@ -286,7 +286,7 @@ A run whose context names a `deployment_group` but carries no `deployments[]` ar
 `message: needs_for_each`. Only older runs, and a dry run given a context without `deployments[]`, can hold one: no retry or
 answer moves it, and a new run evaluates the item per deployment. A `gate` born this way makes the run fail.
 
-- For a dry run, add `deployments[]` to the context file, one entry per deployment with its `scope`, and run it again.
+- For a dry run, add `deployments[]` to the `context`, one entry per deployment with its `scope`, and send it again.
 - Leave the specification as it is, whatever `details.markdown` proposes.
 
 ## Show results in the runner
@@ -470,9 +470,9 @@ Use it for:
 
 A key the contract does not name is stored, read by nothing, and reported in `warnings[]` as `<scope>.unknown_key` with the
 exact key in `path` and a "did you mean" hint when one is close. The scopes are `definition`, `item`, `external`, `validation`,
-`validation.external`, `input`, `aggregation` and `idempotency` (a definition key the run ignores: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/model.md`). A typo such as `validaton` or `aplies_when` therefore saves
+`validation.external`, `input`, `aggregation` and `idempotency` (a definition key the run ignores: `docs/concepts/model.md`). A typo such as `validaton` or `aplies_when` therefore saves
 cleanly and silently changes behavior: read `warnings[]` after every create and update. Keys that have their own rule, such as
-`external.url`, are errors instead. How warnings come back: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/specifications-crud.md`.
+`external.url`, are errors instead. How warnings come back: `docs/operations/specifications-crud.md`.
 
 ## A complete definition
 
@@ -547,4 +547,4 @@ cleanly and silently changes behavior: read `warnings[]` after every create and 
 }
 ```
 
-`validate` this definition before the first create: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/specifications-crud.md`.
+Check this definition before the first create: `docs/operations/specifications-crud.md`, "Validate".

@@ -1,138 +1,136 @@
 ---
 name: np-governance-agent-builder
-description: Guided wizard to generate new Nullplatform Governance Action Item agents (detectors, executors, or both) inside the user's project. Use when the user says "create a governance agent", "new action item agent", "build a detector for X", "generar executor", or invokes /np-governance-create-action-item-agent.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/skills/np-governance-agent-builder/scripts/*.sh), AskUserQuestion, Write, Edit, Read, Glob
+description: Guided wizard to generate new Nullplatform Governance Action Item agents (detectors, executors, or both) for the user's project. Use when the user says "create a governance agent", "new action item agent", "build a detector for X", "generar executor", or invokes /np-governance-create-action-item-agent.
+mcp:
+  status: partial
+  ported_from: a9155da
+  needs_cli:
+    - "writing the generated agent (SKILL.md, docs, scripts) into the user's project: the agent returns each file's content and the user saves it"
+    - "chmod +x, shellcheck and validate_generated.sh on the generated files: the agent reviews the content against docs/post-generation-checks.md instead"
+    - "the wizard state file (.claude/state/agent-<slug>.md), resume detection and slug collision check against .claude/skills/: no local files; the state lives in the conversation"
+    - "running the generated agent (scripts/run_once.sh): a local shell with the np-governance plugin installed"
+  drop:
+    - scripts/validate_generated.sh
 ---
 
 # np-governance-agent-builder
 
-Meta-skill que guía al usuario para crear nuevos agentes de governance (detector y/o executor) **en el proyecto del usuario**, no en este repo. El agente generado vive en `<user-project>/.claude/skills/np-governance-agent-<slug>/` como un skill project-local que usa los scripts del plugin `np-governance` instalado.
+> **How this skill runs.** Every nullplatform call here is a tool of the nullplatform MCP server (`np_list`, `np_read`, `np_lake_query`, …). If you do not have those tools, the server is not connected: stop, tell the user this skill needs the nullplatform MCP server of their organization, and send them to [Connect an AI assistant to nullplatform](https://docs.nullplatform.com/docs/mcp-server), which gives their organization's URL and the steps for their assistant. Continue once the tools are there. A step marked `needs CLI` is one those tools cannot do. If it gives a command and you have a shell, run it; otherwise tell the user what the step says to do and continue with what they send back.
 
-**No usa motor de templates**. Después del wizard, vos (Claude) leés `docs/generation-recipes.md` y usás el `Write` tool para crear cada archivo, sustituyendo los placeholders `<<...>>` con los valores del state file. Esto te permite adaptar el contenido por agente (ej: expandir `Action types: foo,bar` en branches reales `case foo)` / `case bar)` en `execute.sh`).
+Meta-skill that guides the user through creating a new governance agent (detector and/or executor) **for the user's project**. The generated agent is a project-local skill, `.claude/skills/np-governance-agent-<slug>/`, made of thin shell wrappers over the `np-governance-action-items` scripts of the installed `np-governance` plugin.
 
-## Architecture (importante leer antes de empezar)
+**This server has no shell and no file access.** The wizard runs in the conversation; at the end you return every file of the generated agent as a fenced block headed by its relative path, and the user saves them (`needs CLI: write files, chmod +x, run scripts`). There is no template engine: you take the recipes in `docs/generation-recipes.md` and substitute the `<<...>>` placeholders with the wizard answers, adapting content per agent (e.g. expand `Action types: foo,bar` into real `case` branches in `execute.sh`).
 
-El usuario corre el slash command desde su proyecto. La cwd es la raíz del proyecto del usuario.
+## Architecture
+
+The generated agent, as the user will lay it out from their project root:
 
 ```
-<user-project>/                         ← cwd cuando corre el wizard
-├── .claude/
-│   ├── state/
-│   │   └── agent-<slug>.md             ← state file
-│   └── skills/
-│       └── np-governance-agent-<slug>/ ← target del Write tool
-│           ├── SKILL.md
-│           ├── docs/
-│           └── scripts/
-│               ├── _lib.sh             ← discovery helper
-│               ├── setup_category.sh
-│               ├── detect.sh
-│               ├── execute.sh
-│               └── run_once.sh
+<user-project>/
+└── .claude/
+    └── skills/
+        └── np-governance-agent-<slug>/
+            ├── SKILL.md
+            ├── docs/
+            └── scripts/
+                ├── _lib.sh             ← discovery helper
+                ├── setup_category.sh
+                ├── detect.sh
+                ├── execute.sh
+                └── run_once.sh
 ```
 
-**Nunca** se modifica el `bundles.json` ni el `permissions/permissions.json` de este repo — esos son artefactos de build de NUESTRO plugin. El agente generado es independiente del repo `np-claude-skills`.
+The agent is independent of the `np-claude-skills` repo: never suggest changing its `bundles.json` or `permissions/permissions.json`.
 
-**Discovery problem**: el agente generado vive fuera del plugin, así que `${CLAUDE_PLUGIN_ROOT}` no está seteado cuando corre. Por eso cada agente trae un `scripts/_lib.sh` que descubre la ubicación de `np-governance-action-items/scripts` en runtime (chequea `$CLAUDE_PLUGIN_ROOT`, luego paths comunes en `~/.claude/plugins/`, luego `find` como fallback, finalmente la env var `NP_GOVERNANCE_AI_SCRIPTS`).
+**Discovery problem**: the generated agent lives outside the plugin, so `${CLAUDE_PLUGIN_ROOT}` is not set when its scripts run. Each agent ships a `scripts/_lib.sh` that locates `np-governance-action-items/scripts` at runtime (`$NP_GOVERNANCE_AI_SCRIPTS`, then `$CLAUDE_PLUGIN_ROOT`, common `~/.claude/plugins/` paths, then `find`).
 
-## Pre-flight (siempre antes de empezar el wizard)
+## Pre-flight (before the wizard)
 
-1. **Buscar state file existente**: `Glob(".claude/state/agent-*.md")`. Para cada match, leé la línea `**Current phase**:`. Si `phase != complete`, preguntá al usuario con `AskUserQuestion` si quiere resumir ese wizard o empezar uno nuevo.
-2. **Verificar que el plugin `np-governance` está instalado**: chequear que existe `${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/model.md`. Si no, abortar con instrucción clara.
-3. **Verificar auth**: ejecutar `${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/check_auth.sh`. Si falla, mostrar las opciones (`NP_API_KEY` o `NP_TOKEN`).
+1. **Auth**: `np_auth_status`. If it fails, the user must fix the session (API key or token) on the server side.
+2. **Model knowledge**: read the concept docs below with `np_skill_read`. If `np_skill_read {name: "np-governance-action-items", path: "docs/concepts/model.md"}` fails, the `np-governance` skill set is not available: stop and say so.
+3. **Resume**: the state lives in the conversation. If the user pastes a state file from an earlier run (`**Current phase**:` other than `complete`), offer to resume from it or restart; see `docs/state-file-template.md`.
 
-## Crear el state file (al iniciar un wizard nuevo)
+## The state block
 
-Una vez que el usuario confirmó el slug del agente (kebab-case, matcha `^[a-z][a-z0-9-]*$` — si no, repreguntá con `AskUserQuestion`):
+Once the user confirms the slug (kebab-case, `^[a-z][a-z0-9-]*$`; otherwise ask again), keep the state block of `docs/state-file-template.md` in the conversation, fill it after every batch and advance **Current phase**. Show it to the user at the confirmation step and in the final output so they can save it as `.claude/state/agent-<slug>.md` if they want resume across sessions. Collision with an existing `.claude/skills/np-governance-agent-<slug>/` cannot be checked here (`needs CLI: local files`): ask the user whether it exists.
 
-1. `Glob` `.claude/skills/np-governance-agent-<slug>/` para detectar colisión. Si ya existe, preguntá al usuario si sobreescribe o elige otro nombre.
-2. `Glob` `.claude/state/agent-<slug>.md`. Si existe y `phase != complete`, seguir el protocolo de resume de `docs/state-file-template.md`.
-3. Si no hay colisiones, usá el `Write` tool para crear `.claude/state/agent-<slug>.md` con el **Initial state block** definido en `docs/state-file-template.md`, sustituyendo `<<SLUG>>` por el slug elegido y `<<TIMESTAMP>>` por el ISO8601 actual. `Write` crea el directorio `.claude/state/` automáticamente si no existe.
+## Knowledge base
 
-No hay script para esto — hacelo directo con las herramientas nativas. Es determinista pero trivial: no amerita un `.sh`.
+Read with `np_skill_read {name: "np-governance-action-items", path: "<path>"}`:
 
-## Knowledge base (carga conceptos del modelo via @)
-
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/model.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/lifecycle.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/idempotency.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/reconciliation.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/suggestions.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/metadata-vs-user-metadata.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/categories.md
+- `docs/concepts/model.md`
+- `docs/concepts/lifecycle.md`
+- `docs/concepts/idempotency.md`
+- `docs/concepts/reconciliation.md`
+- `docs/concepts/suggestions.md`
+- `docs/concepts/metadata-vs-user-metadata.md`
+- `docs/concepts/categories.md`
 
 ## Documentation
 
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-agent-builder/docs/wizard-flow.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-agent-builder/docs/state-file-template.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-agent-builder/docs/generation-recipes.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-agent-builder/docs/post-generation-checks.md
+Read with `np_skill_read {name: "np-governance-agent-builder", path: "<path>"}`:
+
+- `docs/wizard-flow.md`
+- `docs/state-file-template.md`
+- `docs/generation-recipes.md`
+- `docs/post-generation-checks.md`
 
 ## Workflow
 
 ```
-1. Pre-flight (state file detection, plugin check, auth check)
+1. Pre-flight (auth, model docs, optional pasted state)
    ↓
-2. Ask user for slug (if not provided). Validate kebab-case and colision with
-   existing .claude/skills/np-governance-agent-<slug>/.
+2. Ask for the slug if not given; validate kebab-case; ask about collision.
    ↓
-3. Write .claude/state/agent-<slug>.md using the Initial state block from
-   docs/state-file-template.md.
+3. Start the state block (Initial state block of docs/state-file-template.md).
    ↓
-4. AskUserQuestion in up to 5 batches (max 4 questions per batch)
+4. Ask the user in up to 5 batches (max 4 questions per batch), in the chat
    - Batch 1: Identity (name, type, problem, domain)
    - Batch 2: Category (existing or new, slug, unit symbol, config)
    - Batch 3: Idempotency (metadata key, other metadata, user_metadata)
    - Batch 4: Execution (only if executor/both: owner, action types, retry, hold)
    - Batch 5: Frequency + NRN scope
-   After each batch, use Edit to update .claude/state/agent-<slug>.md and
-   advance **Current phase**.
+   After each batch, update the state block and advance **Current phase**.
    ↓
-5. Read docs/generation-recipes.md and use the Write tool to create each
-   file under .claude/skills/np-governance-agent-<slug>/, substituting
-   <<PLACEHOLDERS>> with values from the state file. Adapt content where
-   useful (e.g., expand action_types into real case branches).
-   chmod +x .claude/skills/np-governance-agent-<slug>/scripts/*.sh
+5. Show the state block, ask for confirmation.
    ↓
-6. validate_generated.sh .claude/skills/np-governance-agent-<slug> \
-       --state-file .claude/state/agent-<slug>.md
+6. Following docs/generation-recipes.md, produce every file of the agent with
+   the placeholders substituted. Return them as fenced blocks headed by path.
    ↓
-7. Report summary with next steps for testing
+7. Review the generated content against docs/post-generation-checks.md and
+   report the result.
+   ↓
+8. Give the next steps (save the files, chmod +x, customize, test).
 ```
+
+## Optional live checks (read-only)
+
+These are not in the original wizard; use them only to help answer Batch 2 and 5:
+
+- Existing categories for `Use existing by slug`: `np_list {entity: "action_item_category", filters: {nrn: "<nrn>"}}`; from the result, take the category whose `slug` matches.
+- Whether the token can see the NRN the user proposes: `np_list {entity: "action_item", filters: {nrn: "<nrn>", limit: 1}}`.
+
+Creating the category from here (`np_create {entity: "action_item_category", body: {...}}`) goes through only if this connection's token allows it and after confirming with the user; it replaces running `setup_category.sh` once. The generated agent still ships its own `setup_category.sh`.
 
 ## Critical Rules
 
-1. **Siempre usar AskUserQuestion** para preguntar al usuario, nunca volcar texto plano. Max 4 preguntas por batch.
-2. **Forzar idempotency**: el wizard SIEMPRE pregunta el `metadata_match_key` (Batch 3, Q1). Sin idempotency key no se puede continuar.
-3. **`user_metadata` escalares o arrays de escalares**: validar al recibir respuestas que el usuario no propone objetos anidados (arrays de escalares sí son válidos).
-4. **El agente generado NO reimplementa lógica** — solo wrappers delgados sobre los scripts de `np-governance-action-items`, descubiertos en runtime via `_lib.sh`.
-5. **Cada agente generado trae su `_lib.sh`** y lo sourcean todos los demás scripts (`setup_category.sh`, `detect.sh`, `execute.sh`).
-6. **Nunca tocar `bundles.json` ni `permissions/permissions.json` de este repo** — el agente vive en el proyecto del usuario, no en el plugin.
-7. **State file primero**: cualquier operación lee el state file primero. Si no existe, crear; si existe en `phase != complete`, preguntar si resumir.
+1. **Ask, don't dump**: put each batch's questions to the user as a short numbered list with the options; max 4 questions per batch. Wait for the answers before the next batch.
+2. **Force idempotency**: always ask the `metadata_match_key` (Batch 3, Q1). Without it, do not continue.
+3. **`user_metadata` is scalars or arrays of scalars**: on receiving answers, reject nested objects.
+4. **The generated agent does not reimplement logic**: only thin wrappers over the `np-governance-action-items` scripts, discovered at runtime through `_lib.sh`.
+5. **Every generated agent brings its own `_lib.sh`**, sourced by `setup_category.sh`, `detect.sh` and `execute.sh`.
+6. **Never touch `bundles.json` or `permissions/permissions.json`** of the plugin repo.
+7. **State first**: every step reads the state block first. If it is missing, create it; if `phase != complete` and it came from an earlier session, ask whether to resume.
+8. **No file is written here**: never claim a file was created. Say it was generated and the user has to save it.
 
-## Available Scripts
+## Output of the wizard
 
-El meta-skill tiene **un solo script**, y es porque corre herramientas externas (`shellcheck`) y sirve como validación determinista re-runnable por el usuario:
-
-| Script | Purpose |
-|--------|---------|
-| `validate_generated.sh` | Sanity checks post-generación (frontmatter, shebangs, shellcheck, no curl, idempotency call, `_lib.sh` presence, skill is under `.claude/skills/`) |
-
-Todo lo demás —crear el state file, validar el slug, detectar resume, escribir los archivos del agente nuevo, aplicar placeholders, avanzar la phase— lo hacés vos (Claude) con las herramientas nativas (`Glob`, `Read`, `Write`, `Edit`, `AskUserQuestion`) siguiendo los docs.
-
-## Slash command association
-
-Este skill se invoca normalmente vía el slash command `/np-governance-create-action-item-agent` que está en `src/commands/`.
-
-## Output del wizard
-
-Al completar el wizard exitosamente, reportá al usuario algo como:
+When the wizard completes, report something like:
 
 ```
-Agent generated successfully!
+Agent generated. Save these files under your project root:
 
-📁 New skill: .claude/skills/np-governance-agent-<name>/
-📋 Files created:
+📁 .claude/skills/np-governance-agent-<name>/
   - SKILL.md
   - docs/overview.md
   - docs/detect.md (if detector)
@@ -143,18 +141,19 @@ Agent generated successfully!
   - scripts/execute.sh (if executor)
   - scripts/run_once.sh
 
-✓ Validation passed
+Review against post-generation-checks: <passed / issues>
 
 Requirements:
   - The np-governance plugin must be installed (it provides the scripts the
-    agent calls into via _lib.sh discovery).
+    agent calls via _lib.sh discovery).
   - Or set NP_GOVERNANCE_AI_SCRIPTS=/abs/path/to/np-governance-action-items/scripts
 
-Next steps:
-  1. Customize detect.sh SCAN section with your real detection logic
-  2. Customize execute.sh ACTION HANDLERS with your action_type branches
-  3. Test: ./.claude/skills/np-governance-agent-<name>/scripts/run_once.sh "organization=1"
-  4. Commit to your repo: git add .claude/skills/np-governance-agent-<name>/
+Next steps (on your machine):
+  1. chmod +x .claude/skills/np-governance-agent-<name>/scripts/*.sh
+  2. Customize the SCAN section of detect.sh with your real detection logic
+  3. Customize the ACTION HANDLERS of execute.sh with your action_type branches
+  4. Test: ./.claude/skills/np-governance-agent-<name>/scripts/run_once.sh "organization=1"
+  5. Commit: git add .claude/skills/np-governance-agent-<name>/
 ```
 
-Si la validación falla, deja el state file en `phase: validation` con la lista de issues y ofrece reparar.
+If the review finds issues, leave **Current phase** at `validation`, list them and offer to fix them in the regenerated content.

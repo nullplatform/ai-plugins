@@ -10,11 +10,11 @@ Operate Communications through the public API or the CLI: inbox rules (write, va
 
 ### np-api
 
-description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to api.nullplatform.com. Provides centralized API access with authentication and token management.
+description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to nullplatform. Finds the operation for a request and runs it through the nullplatform MCP tools.
 
 ### np-communications
 
-description: Operate nullplatform Communications (formerly the Notification Center) through the public API under /communications or the np communications CLI. Use when the user mentions the dashboard bell or inbox, inbox rules or custom notification types (write, validate, test, turn off, reset a built-in), emitting a notification to people from CI or a workflow, announcements and banners (publish, schedule, close), inbox settings or notification preferences, Slack delivery destinations or email notifications, or why someone did or did not get a notification. Does NOT cover agent notification channels under /notification/channel, which route platform events to agents, webhooks or CI runners (use /np-notification-manager).
+description: "Operate nullplatform Communications (formerly the Notification Center) through the nullplatform MCP tools. Use when the user mentions the dashboard bell or inbox, inbox rules or custom notification types (write, validate, test, turn off, reset a built-in), emitting a notification to people from CI or a workflow, announcements and banners (publish, schedule, close), inbox settings or notification preferences, Slack delivery destinations or email notifications, or why someone did or did not get a notification. Does NOT cover agent notification channels, which route platform events to agents, webhooks or CI runners (use np-notification-manager)."
 
 ## Installation
 

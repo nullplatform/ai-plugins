@@ -1,48 +1,42 @@
 # Links
 
-Operaciones para linkear servicios existentes a una aplicacion.
+Operations to link existing services to an application.
 
-Un **link** conecta un service (base de datos, cola de mensajes, MCP, etc.) con una aplicacion,
-exportando parametros (credenciales, URLs, etc.) como variables de entorno en los scopes que
-matcheen las dimensions del link.
+Writes (`np_create`, `np_delete`) go through only if this connection's token allows them. Confirm with the user first.
 
-## Modelo de priorizacion
+A **link** connects a service (database, message queue, MCP, etc.) with an application, exporting parameters (credentials, URLs, etc.) as environment variables in the scopes that match the link's dimensions.
 
-Al presentar servicios disponibles al usuario, usar esta priorizacion:
+## Prioritization model
 
-1. **Owned & sin link** → MAXIMA prioridad. Son servicios que la aplicacion creo pero aun no linkeo.
-2. **Available (no owned)** → Segunda prioridad. Servicios de otras aplicaciones disponibles para linkear. Priorizar los que matcheen con lo que el usuario pidio (por nombre, categoria, dimensions).
-3. **Ya linkeados** → Baja prioridad. Mostrar como referencia pero el usuario probablemente no quiere re-linkearlos.
+When presenting available services to the user, prioritize:
+
+1. **Owned & unlinked** → HIGHEST priority. Services the application created but hasn't linked yet.
+2. **Available (not owned)** → second. Services of other applications available to link. Prioritize those matching what the user asked (by name, category, dimensions).
+3. **Already linked** → low. Show as reference; the user probably doesn't want to re-link them.
 
 ---
 
-## @action POST /link
+## @action Link a service
 
-Linkea un servicio existente y disponible a una aplicacion.
+Links an existing, available service to an application.
 
-### Flujo obligatorio de creacion
+### Mandatory creation flow
 
-**IMPORTANTE**: Linkear un servicio requiere un proceso de discovery previo para identificar
-servicios disponibles y sus caracteristicas. NO asumir service IDs ni dimensions.
+**IMPORTANT**: linking a service needs prior discovery to identify available services and their characteristics. Do NOT assume service ids or dimensions.
 
-> **IMPORTANTE**: Este flujo usa `/np-lake` y `/np-api fetch-api` para LECTURA (discovery, pasos 1-5)
-> y `/np-developer-actions exec-api` para ESCRITURA (paso 8). NUNCA usar `curl` ni
-> `/np-api` para operaciones POST/PUT/DELETE.
+> Discovery (steps 1-6) uses `np_lake_query` / `np_list` / `np_read`. The write (step 9) uses `np_create`.
 
-> **Tip:** los pasos de discovery son consultas **independientes** (services disponibles, links existentes, link specifications, action specs, dimensions) y pueden ejecutarse **en paralelo**. Medido en uso real, paralelizar 4 queries reduce el tiempo total ~3× respecto a serie, con resultados idénticos.
+> **Tip:** the discovery steps are **independent** queries (available services, existing links, link specifications, action specs, dimensions): issue them **in parallel**.
 
-#### Paso 1: Obtener datos de la aplicacion
+#### Step 1: Application data
 
-```bash
-np-api fetch-api "/application/<app_id>"
-```
+`np_read {entity: "application", id: "<app_id>"}`
 
-Del NRN extraer `organization_id`, `account_id`, `namespace_id`.
-El NRN completo de la aplicacion se usara como `entity_nrn` del link.
+From the NRN take `organization_id`, `account_id`, `namespace_id`. The application's full NRN is used as the link's `entity_nrn`.
 
-#### Paso 2: Obtener servicios disponibles (con priorizacion)
+#### Step 2: Available services (with prioritization)
 
-> **Alternativa np-lake (preferida)**: Una sola query que combina servicios + links existentes:
+> **Lake alternative (preferred)**: one query combining services + existing links:
 > ```sql
 > SELECT s.id AS service_id, s.name, s.slug, s.status,
 >        ss.name AS spec_name,
@@ -51,278 +45,247 @@ El NRN completo de la aplicacion se usara como `entity_nrn` del link.
 > JOIN services_service_specifications AS ss FINAL ON s.specification_id = ss.id
 > LEFT JOIN services_links AS l FINAL ON l.service_id = s.id
 >   AND l._deleted = 0 AND l.deleted_at IS NULL
->   AND l.entity_nrn LIKE '%application={app_id}%'
+>   AND l.entity_nrn LIKE {app_pattern:String}
 > WHERE s._deleted = 0 AND s.deleted_at IS NULL
-> AND s.nrn LIKE '%account={account_id}%'
+> AND s.nrn LIKE {account_pattern:String}
 > ORDER BY s.name LIMIT 50
 > ```
-> Servicios con `link_id` vacio = disponibles para linkear. Con `link_id` = ya linkeados.
-> Ejecutar via `/np-lake`.
+> with `params: {app_pattern: "%application=<app_id>%", account_pattern: "%account=<account_id>%"}`. Services with an empty `link_id` are available to link; with `link_id`, already linked.
 
-**Fallback via np-api** — ejecutar dos consultas en paralelo:
+**Fallback via the API**: two parallel calls:
 
-```bash
-# Todos los servicios disponibles para esta aplicacion (type=dependency)
-np-api fetch-api "/service?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>%3Anamespace%3D<ns_id>%3Aapplication%3D<app_id>&type=dependency&limit=100"
+- All services available to this application (type=dependency): `np_list {entity: "service", filters: {nrn: "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>", type: "dependency", limit: 100}}`
+- Links already in this application: `np_list {entity: "link", filters: {nrn: "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>"}}`
 
-# Links ya existentes en esta aplicacion
-np-api fetch-api "/link?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>%3Anamespace%3D<ns_id>%3Aapplication%3D<app_id>"
-```
+**CRITICAL NOTE**: to get the full list of available services (matching the UI's "Available" tab), filter with the NRN **at application level**. An account- or namespace-level NRN returns fewer results.
 
-**NOTA CRITICA**: Para obtener la lista completa de servicios disponibles (la que matchea con
-la pestaña "Available" de la UI), se debe filtrar con el NRN **a nivel de aplicacion**.
-Usar NRN a nivel de account o namespace devuelve menos resultados.
+#### Step 3: Classify and prioritize services
 
-#### Paso 3: Clasificar y priorizar servicios
-
-Con los resultados del paso 2, clasificar cada servicio:
+With the step 2 results, classify each service:
 
 ```text
-Para cada service en servicios_disponibles:
-  - Si service.entity_nrn contiene el app NRN Y su service_id NO esta en links existentes:
-    → Categoria: "Owned (sin linkear)" - PRIORIDAD 1
-  - Si service.entity_nrn NO contiene el app NRN Y su id NO esta en links existentes:
-    → Categoria: "Available" - PRIORIDAD 2
-  - Si su id ESTA en links existentes (via service_id del link):
-    → Categoria: "Ya linkeado" - solo informativo
+For each service in available services:
+  - If service.entity_nrn contains the app NRN AND its service_id is NOT in existing links:
+    → Category: "Owned (unlinked)" - PRIORITY 1
+  - If service.entity_nrn does NOT contain the app NRN AND its id is NOT in existing links:
+    → Category: "Available" - PRIORITY 2
+  - If its id IS in existing links (via the link's service_id):
+    → Category: "Already linked" - informational only
 ```
 
-**NOTA**: La clasificacion owned vs available es informativa para el usuario. Lo que determina el `status` a enviar en el POST es el campo `use_default_actions` de la link specification (ver "Status y activacion del link").
+**NOTE**: the owned vs available classification is informational for the user. What decides the `status` to send in the create is the link specification's `use_default_actions` field (see "Status and link activation").
 
-Mostrar al usuario la lista priorizada con:
+Show the user the prioritized list with:
 
-| # | Nombre | Categoria | Status | Tipo | Dimensions |
-|---|--------|-----------|--------|------|------------|
+| # | Name | Category | Status | Type | Dimensions |
+|---|------|----------|--------|------|------------|
 
-Donde:
-- **Categoria**: indica la clasificacion (ej: "Database / Relational", "Messaging / Queue", "MCP Exposer")
-- **Tipo**: se extrae de `selectors.category` y `selectors.sub_category` del service
-- **Dimensions**: se extrae de `dimensions` del service (ej: environment=production, country=argentina)
+Where:
+- **Category**: the classification (e.g. "Database / Relational", "Messaging / Queue", "MCP Exposer")
+- **Type**: from the service's `selectors.category` and `selectors.sub_category`
+- **Dimensions**: from the service's `dimensions` (e.g. environment=production, country=argentina)
 
-Si el usuario pidio algo especifico (ej: "linkear la base de datos"), filtrar la lista por nombre o categoria.
+If the user asked for something specific (e.g. "link the database"), filter the list by name or category.
 
-#### Paso 4: Preguntar al usuario que servicio quiere linkear
+#### Step 4: Ask which service to link
 
-Usando `AskUserQuestion`, mostrar los servicios priorizados (max 4 opciones por pregunta).
-Si hay mas de 4, agrupar por categoria o mostrar los mas relevantes primero.
+Ask the user, showing the prioritized services (max 4 options per question). If more than 4, group by category or show the most relevant first.
 
-#### Paso 5: Obtener detalles del servicio y link specification
+#### Step 5: Service details and link specification
 
-Ejecutar dos consultas en paralelo:
+Two parallel reads:
 
-```bash
-# Detalle del servicio elegido
-np-api fetch-api "/service/<service_id>"
+- Chosen service: `np_read {entity: "service", id: "<service_id>"}`
+- Link specifications (to get the link's specification_id): `np_list {entity: "link_specification", filters: {nrn: "organization=<org_id>:account=<acc_id>"}}`
 
-# Link specifications disponibles (para obtener el specification_id del link)
-np-api fetch-api "/link_specification?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>"
-```
+From the service take:
 
-Del servicio obtener:
+- `dimensions`: the service's dimensions (the link should match one of them)
+- `attributes`: service attributes (host, port, etc.)
+- `specification_id`: to match the right link specification
 
-- `dimensions`: las dimensions del service (el link deberia matchear con alguna de estas)
-- `attributes`: atributos del servicio (host, port, etc.)
-- `specification_id`: para matchear con la link specification correcta
+From the link specifications, choose the one for the service type (match the service's `specification_id` with the link_specification's `specification_id`).
 
-De las link specifications, elegir la que corresponda al tipo de servicio (matchear por `specification_id` del servicio con el campo `specification_id` de la link_specification).
+**If the link specification has `use_default_actions: true`**, also get the action specifications:
 
-**Si la link specification tiene `use_default_actions: true`**, obtener tambien las action specifications:
+`np_list {entity: "link_specification/action_specification", params: {linkSpecificationId: "<link_spec_id>"}}`
 
-```bash
-np-api fetch-api "/link_specification/<link_spec_id>/action_specification"
-```
+From the action specifications keep the `type: "create"` one. Its `parameters.schema` defines the **input parameters** of the provisioning action (equals the UI form, e.g. read/write/admin permissions for database-user).
 
-De las action specifications, filtrar la de `type: "create"`. Su campo `parameters.schema` define los **parametros de entrada** para la action de provisionamiento (equivale al formulario de la UI, ej: permisos read/write/admin para database-user).
+For a general guide on reading an action spec `parameters.schema` (required, default, enum, oneOf, etc.), see `services.md` → "How to read an action spec `parameters.schema`". The same rule applies here: **copy the keys verbatim from the schema, without normalizing spelling**: schemas can have intentional or inherited typos (e.g. a badly formed plural) that must be respected when building the body, or the backend silently ignores the field and applies defaults.
 
-Para una guía general de cómo leer un `parameters.schema` de action spec (required, default, enum, oneOf, etc.), ver `services.md` → "Cómo leer un `parameters.schema` de action spec". La misma regla aplica acá: **copiar las keys textualmente del schema, sin normalizar ortografía** — los schemas pueden tener typos intencionales o heredados (p. ej. una property con un plural mal formado) que deben respetarse al armar el body, o el backend ignorará el campo silenciosamente y aplicará defaults.
+#### Step 6: Available dimensions
 
-#### Paso 6: Obtener dimensions disponibles
+`np_list {entity: "dimension", filters: {nrn: "organization=<org_id>:account=<acc_id>"}}`
 
-```bash
-np-api fetch-api "/dimension?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>"
-```
+Compare the service's dimensions with the available ones to propose valid values.
 
-Comparar las dimensions del servicio con las dimensions disponibles para proponer valores validos.
+#### Step 7: Ask link name, dimensions and parameters
 
-#### Paso 7: Preguntar nombre del link, dimensions y parametros
+Ask the user:
 
-Usando `AskUserQuestion`:
+1. **Link name**: suggest `lnk <service-slug>` as convention
+2. **Dimensions**: propose the service's dimensions as default. The user can adjust them.
+3. **Action parameters** (only if `use_default_actions: true`): present the fields of the CREATE action spec's `parameters.schema` with their defaults (e.g. read/write/admin permissions for database-user)
 
-1. **Nombre del link**: sugerir `lnk <slug-del-service>` como convencion
-2. **Dimensions**: proponer las dimensions del servicio como default. El usuario puede ajustarlas.
-3. **Parametros de la action** (solo si `use_default_actions: true`): presentar los campos de `parameters.schema` de la CREATE action spec con sus defaults (ej: permisos read/write/admin para database-user)
+#### Step 8: Confirm with the user
 
-#### Paso 8: Confirmar con el usuario
+Show the full bodies to send:
 
-Mostrar los bodies completos que se van a enviar:
+**Link specs with `use_default_actions: false`** (one request):
+- **WHAT**: `np_create {entity: "link"}` with body (includes `"status": "active"`)
+- **WHY**: "To link service X to application Y, exporting its parameters as environment variables"
 
-**Para link specs con `use_default_actions: false`** (un solo request):
-- **QUE**: `POST /link` con body (incluye `"status": "active"`)
-- **POR QUE**: "Para linkear el servicio X a la aplicacion Y, exportando sus parametros como variables de entorno"
+**Link specs with `use_default_actions: true`** (two requests):
+- **WHAT**: `np_create {entity: "link"}` + `np_create {entity: "link/action"}`
+- **WHY**: "To link service X to application Y and provision resources (e.g. DB user)"
 
-**Para link specs con `use_default_actions: true`** (dos requests):
-- **QUE**: `POST /link` + `POST /link/{id}/action`
-- **POR QUE**: "Para linkear el servicio X a la aplicacion Y y provisionar recursos (ej: usuario DB)"
+Ask for explicit confirmation.
 
-Pedir confirmacion explicita.
+#### Step 9: Execute
 
-#### Paso 9: Ejecutar
+**Link spec with `use_default_actions: false` (one request):**
 
-**Link spec con `use_default_actions: false` (un request):**
+`np_create {entity: "link", body: {...}}`:
 
-```bash
-action-api.sh exec-api --method POST --data '{
-  "name": "lnk <nombre>",
+```json
+{
+  "name": "lnk <name>",
   "service_id": "<service_id>",
   "entity_nrn": "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>",
   "dimensions": {},
   "specification_id": "<link_specification_id>",
   "status": "active"
-}' "/link"
+}
 ```
 
-**Link spec con `use_default_actions: true` (dos requests secuenciales):**
+**Link spec with `use_default_actions: true` (two sequential requests):**
 
-```bash
-# Request 1: Crear el link (sin status — queda en pending)
-action-api.sh exec-api --method POST --data '{
-  "name": "lnk <nombre>",
+Request 1, create the link (no status: it stays `pending`): `np_create {entity: "link", body: {...}}`
+
+```json
+{
+  "name": "lnk <name>",
   "service_id": "<service_id>",
   "entity_nrn": "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>",
   "dimensions": {},
   "specification_id": "<link_specification_id>"
-}' "/link"
+}
+```
 
-# Request 2: Crear la action de provisionamiento (usando el link_id del response anterior)
-action-api.sh exec-api --method POST --data '{
-  "name": "create-<slug-del-link>",
+Request 2, create the provisioning action (using the `link_id` from the previous response): `np_create {entity: "link/action", params: {linkId: "<link_id>"}, body: {...}}`
+
+```json
+{
+  "name": "create-<link-slug>",
   "specification_id": "<create_action_spec_id>",
-  "parameters": { <campos_del_schema_de_la_create_action_spec> }
-}' "/link/<link_id>/action"
+  "parameters": { <fields of the CREATE action spec schema> }
+}
 ```
 
-Campos del body del request 2:
-- `name` (string, required): `"create-<slug>"` donde slug es el nombre del link en kebab-case
-- `specification_id` (uuid, required): ID de la action specification de tipo `create` (obtenido en paso 5)
-- `parameters` (object, required): Valores de los campos de `parameters.schema` de la CREATE action spec
+Request 2 body fields:
+- `name` (string, required): `"create-<slug>"` where slug is the link name in kebab-case
+- `specification_id` (uuid, required): id of the `create` action specification (from step 5)
+- `parameters` (object, required): values of the CREATE action spec's `parameters.schema` fields
 
-**IMPORTANTE**: Sin el request 2, el link queda en `pending` indefinidamente.
-El agent externo monitorea las actions en status `pending`/`in_progress` y las procesa.
+**IMPORTANT**: without request 2, the link stays `pending` indefinitely. The external agent watches actions in `pending`/`in_progress` and processes them.
 
-#### Paso 10: Verificar resultado post-creacion
+#### Step 10: Verify after creation
 
-```bash
-# Verificar que el link se creo correctamente
-np-api fetch-api "/link/<link_id>"
-```
+`np_read {entity: "link", id: "<link_id>"}`
 
-Si el status no es `active`:
+If the status is not `active`, review the link's actions to diagnose: `np_list {entity: "link/action", params: {linkId: "<link_id>"}}`
 
-```bash
-# Revisar las actions del link para diagnosticar
-np-api fetch-api "/link/<link_id>/action"
-```
+If an action has status `failed`, get its messages: `np_list {entity: "link/action", params: {linkId: "<link_id>"}, filters: {id: "<action_id>", include_messages: true}}`
 
-Si hay una action con status `failed`:
+### Required fields (create link)
 
-```bash
-# Obtener messages de la action fallida
-np-api fetch-api "/link/<link_id>/action/<action_id>?include_messages=true"
-```
+- `name` (string): link name (convention: `lnk <service-slug>`)
+- `service_id` (string UUID): id of the service to link
+- `entity_nrn` (string): NRN of the application where it is linked
+- `dimensions` (object): link dimensions (must match the service's and the target scopes')
+- `specification_id` (string UUID): id of the **link specification** (see "Get the link specification")
+- `status` (string, conditional): **CRITICAL**, see "Status and link activation"
 
-### Campos requeridos (POST /link)
+### Get the link specification
 
-- `name` (string): Nombre del link (convencion: `lnk <slug-del-service>`)
-- `service_id` (string UUID): ID del servicio a linkear
-- `entity_nrn` (string): NRN de la aplicacion donde se linkea
-- `dimensions` (object): Dimensions del link (deben matchear con las del servicio y los scopes target)
-- `specification_id` (string UUID): ID de la **link specification** (ver seccion "Obtener link specification")
-- `status` (string, condicional): **CRITICO** - ver seccion "Status y activacion del link"
+The API needs a `specification_id` that is a **link specification**, NOT the service specification. To get it:
 
-### Obtener link specification
+`np_list {entity: "link_specification", filters: {nrn: "organization=<org_id>:account=<acc_id>"}}`
 
-La API requiere una `specification_id` que corresponde a una **link specification**, NO a la service specification.
-Para obtenerla:
+Match the link specification with the service type (compare the service's `specification_id` with the link_specification's `specification_id`).
 
-```bash
-np-api fetch-api "/link_specification?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>"
-```
+**CRITICAL**: besides the id, check `use_default_actions` to decide whether to send `"status": "active"` (see "Status and link activation").
 
-Matchear la link specification con el tipo de servicio (comparar `specification_id` del servicio con `specification_id` de la link_specification).
-
-**CRITICO**: Ademas de obtener el ID, verificar `use_default_actions` para determinar si enviar `"status": "active"` (ver "Status y activacion del link").
-
-| Tipo de servicio | Link Specification | `use_default_actions` | `status` en POST |
-|-----------------|-------------------|-----------------------|------------------|
+| Service type | Link Specification | `use_default_actions` | `status` in create |
+|--------------|-------------------|-----------------------|--------------------|
 | SQS Queue | Link SQS Queue | false | `"active"` |
-| PostgreSQL (con provisioning) | database-user | **true** | no enviar |
-| PostgreSQL (sin provisioning) | Link PostgreSQL | false | `"active"` |
+| PostgreSQL (with provisioning) | database-user | **true** | don't send |
+| PostgreSQL (without provisioning) | Link PostgreSQL | false | `"active"` |
 | Redis | Link Redis | false | `"active"` |
 | DynamoDB | Link DynamoDB | false | `"active"` |
 | Pubsub Queue | Link Pubsub Queue | false | `"active"` |
 | MySQL | MySQL | false | `"active"` |
 
-**IMPORTANTE**: Los IDs pueden variar entre organizaciones. Siempre consultar `/link_specification` para obtener el ID correcto y verificar `use_default_actions`.
+**IMPORTANT**: ids can vary between organizations. Always read `link_specification` to get the right id and check `use_default_actions`.
 
-### Status y activacion del link
+### Status and link activation
 
-**CRITICO**: El campo `status` en el POST body determina si el link se activa inmediatamente o
-queda pendiente de provisioning por un agent externo. La regla depende de `use_default_actions`
-de la **link specification** elegida.
+**CRITICAL**: the `status` field in the create body decides whether the link activates immediately or stays pending provisioning by an external agent. The rule depends on the chosen **link specification**'s `use_default_actions`.
 
-#### Regla de activacion
+#### Activation rule
 
-| `use_default_actions` | `status` a enviar | Por que |
-|-----------------------|-------------------|---------|
-| `false` (SQS, Redis, DynamoDB, Pubsub, etc.) | `"active"` | No existe agent que procese acciones. Sin `status: "active"` el link queda en `pending` **para siempre**. |
-| `true` (database-user para Postgres, etc.) | **NO enviar** (default `pending`) | Se necesita un segundo request `POST /link/{id}/action` para crear la action de provisionamiento. Un agent externo ejecuta la action, provisiona recursos (usuario DB, password), y transiciona el link a `active`. |
+| `use_default_actions` | `status` to send | Why |
+|-----------------------|------------------|-----|
+| `false` (SQS, Redis, DynamoDB, Pubsub, etc.) | `"active"` | No agent processes actions. Without `status: "active"` the link stays `pending` **forever**. |
+| `true` (database-user for Postgres, etc.) | **DON'T send** (default `pending`) | A second request, the link action create, is needed for the provisioning action. An external agent runs the action, provisions resources (DB user, password), and moves the link to `active`. |
 
-#### Por que funciona asi
+#### Why it works like this
 
-- `use_default_actions: true` → la link specification tiene action specifications (CREATE, UPDATE, DELETE). El cliente crea la action con `POST /link/{id}/action`, un agent la detecta y ejecuta el provisioning.
-- `use_default_actions: false` → no existen action specifications. No hay agent. El unico camino a `active` es enviarlo en el POST.
+- `use_default_actions: true` → the link specification has action specifications (CREATE, UPDATE, DELETE). The client creates the action with the link action create, an agent detects it and runs the provisioning.
+- `use_default_actions: false` → no action specifications exist. No agent. The only path to `active` is sending it in the create.
 
-#### Que pasa internamente con `status: "active"`
+#### What happens internally with `status: "active"`
 
-Cuando el service-api recibe `status: "active"` en el POST body:
-1. Setea automaticamente `selectors.imported = true` (no es necesario enviarlo manualmente)
-2. Inyecta inmediatamente los parametros como variables de entorno en los scopes
-3. **Saltea completamente el provisioning** — no se puede crear una CREATE action despues
+When the service-api receives `status: "active"` in the create body:
+1. It sets `selectors.imported = true` automatically (no need to send it)
+2. It injects the parameters as environment variables in the scopes immediately
+3. It **skips provisioning completely**: a CREATE action cannot be created afterwards
 
-**PELIGRO**: Si se envia `status: "active"` en un link con `use_default_actions: true` (ej: PostgreSQL), el link queda activo pero **sin credenciales provisionadas** (sin username, sin password). El link estaria incompleto.
+**DANGER**: if `status: "active"` is sent on a link with `use_default_actions: true` (e.g. PostgreSQL), the link is active but **without credentials provisioned** (no username, no password). The link would be incomplete.
 
-#### Como determinar `use_default_actions`
+#### How to determine `use_default_actions`
 
-En el Paso 5, al obtener la link specification, revisar el campo `use_default_actions`:
+In step 5, when getting the link specification, check `use_default_actions`:
 
 ```
-link_specification.use_default_actions === true  → NO enviar status
-link_specification.use_default_actions === false → Enviar "status": "active"
+link_specification.use_default_actions === true  → DON'T send status
+link_specification.use_default_actions === false → send "status": "active"
 ```
 
-#### Que pasa con `selectors.imported`
+#### About `selectors.imported`
 
-NO es necesario enviar `selectors.imported` manualmente:
-- Si se envia `"status": "active"` → el service-api lo setea a `true` automaticamente
-- Si NO se envia status (default `pending`) → queda `false`, el agent lo maneja
+There is no need to send `selectors.imported` manually:
+- With `"status": "active"` → the service-api sets it to `true` automatically
+- Without status (default `pending`) → it stays `false`, the agent handles it
 
-#### Evidencia empirica (validado en tests)
+#### Empirical evidence (validated in tests)
 
-| Tipo | `status` enviado | Resultado | Provisioning |
-|------|-----------------|-----------|--------------|
-| SQS (`useDefault: false`) | ninguno | `pending` para siempre | No hay agent |
-| SQS (`useDefault: false`) | `"active"` | `active` inmediato | No necesita |
-| PostgreSQL (`useDefault: true`) | ninguno | `pending` → agent → `active` con username/password | Agent provisiona |
-| PostgreSQL (`useDefault: true`) | `"active"` | `active` pero **sin username/password** | Salteado |
+| Type | `status` sent | Result | Provisioning |
+|------|---------------|--------|--------------|
+| SQS (`useDefault: false`) | none | `pending` forever | No agent |
+| SQS (`useDefault: false`) | `"active"` | `active` immediately | Not needed |
+| PostgreSQL (`useDefault: true`) | none | `pending` → agent → `active` with username/password | Agent provisions |
+| PostgreSQL (`useDefault: true`) | `"active"` | `active` but **without username/password** | Skipped |
 
-### Body tipico
+### Typical body
 
-**Link spec con `use_default_actions: false` (SQS, Redis, DynamoDB, etc.):**
+**Link spec with `use_default_actions: false` (SQS, Redis, DynamoDB, etc.):**
 
 ```json
 {
-  "name": "lnk <nombre>",
-  "service_id": "<uuid-del-service>",
+  "name": "lnk <name>",
+  "service_id": "<service-uuid>",
   "entity_nrn": "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>",
   "dimensions": {"environment": "production"},
   "specification_id": "<link-specification-id>",
@@ -330,31 +293,31 @@ NO es necesario enviar `selectors.imported` manualmente:
 }
 ```
 
-**Link spec con `use_default_actions: true` (database-user para Postgres, etc.) — DOS requests:**
+**Link spec with `use_default_actions: true` (database-user for Postgres, etc.): TWO requests:**
 
-Request 1 (POST /link):
+Request 1 (link create):
 ```json
 {
-  "name": "lnk <nombre>",
-  "service_id": "<uuid-del-service>",
+  "name": "lnk <name>",
+  "service_id": "<service-uuid>",
   "entity_nrn": "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>",
   "dimensions": {"environment": "production"},
   "specification_id": "<link-specification-id>"
 }
 ```
 
-Request 2 (POST /link/{id}/action):
+Request 2 (link action create):
 ```json
 {
-  "name": "create-<slug-del-link>",
+  "name": "create-<link-slug>",
   "specification_id": "<create_action_spec_id>",
   "parameters": { "permisions": {"read": true, "admin": false, "write": false} }
 }
 ```
 
-Notar: NO enviar `status` en el request 1. El request 2 crea la action que el agent procesara.
+Note: do NOT send `status` in request 1. Request 2 creates the action the agent will process.
 
-### Ejemplo real (SQS — `use_default_actions: false`)
+### Real example (SQS, `use_default_actions: false`)
 
 ```json
 {
@@ -367,203 +330,180 @@ Notar: NO enviar `status` en el request 1. El request 2 crea la action que el ag
 }
 ```
 
-### Ejemplo real (Postgres DB — `use_default_actions: true`)
+### Real example (Postgres DB, `use_default_actions: true`)
 
-```bash
-# Request 1: Crear link
-action-api.sh exec-api --method POST --data '{
+Request 1, `np_create {entity: "link"}`:
+```json
+{
   "name": "lnk orders-db",
   "service_id": "00000006-0000-4000-8000-000000000000",
   "entity_nrn": "organization=1:account=2:namespace=3:application=4",
   "dimensions": {},
   "specification_id": "00000025-0000-4000-8000-000000000000"
-}' "/link"
+}
+```
 
-# Request 2: Crear action (usando el link_id del response anterior)
-action-api.sh exec-api --method POST --data '{
+Request 2, `np_create {entity: "link/action", params: {linkId: "<link_id from request 1>"}}`:
+```json
+{
   "name": "create-lnk-orders-db",
   "specification_id": "00000018-0000-4000-8000-000000000000",
   "parameters": {"permisions": {"read": true, "admin": false, "write": false}}
-}' "/link/<link_id>/action"
+}
 ```
 
-**IMPORTANTE**: Sin el request 2, el link queda en `pending` indefinidamente.
+**IMPORTANT**: without request 2, the link stays `pending` indefinitely.
 
-### Consultas previas (via /np-api)
+### Prior reads
 
-- Aplicacion: `np-api fetch-api "/application/<app_id>"`
-- Servicios disponibles: `np-api fetch-api "/service?nrn=organization%3D<org>%3Aaccount%3D<acc>%3Anamespace%3D<ns>%3Aapplication%3D<app>&type=dependency&limit=100"`
-- Links existentes: `np-api fetch-api "/link?nrn=organization%3D<org>%3Aaccount%3D<acc>%3Anamespace%3D<ns>%3Aapplication%3D<app>"`
-- Detalle de servicio: `np-api fetch-api "/service/<service_id>"`
-- Dimensions: `np-api fetch-api "/dimension?nrn=organization%3D<org>%3Aaccount%3D<acc>"`
+- Application: `np_read {entity: "application", id}`
+- Available services: `np_list {entity: "service", filters: {nrn: "<app_nrn>", type: "dependency", limit: 100}}`
+- Existing links: `np_list {entity: "link", filters: {nrn: "<app_nrn>"}}`
+- Service detail: `np_read {entity: "service", id}`
+- Dimensions: `np_list {entity: "dimension", filters: {nrn: "organization=<org>:account=<acc>"}}`
 
-### Respuesta
+### Response
 
-- `id`: UUID del link creado
-- `name`: Nombre del link
-- `slug`: Identificador URL-friendly generado
-- `service_id`: UUID del servicio linkeado
-- `entity_nrn`: NRN de la aplicacion
+- `id`: UUID of the created link
+- `name`: link name
+- `slug`: generated URL-friendly identifier
+- `service_id`: UUID of the linked service
+- `entity_nrn`: application NRN
 - `status`: `pending` → `creating` → `active`
-- `dimensions`: Dimensions del link
-- `attributes`: Parametros exportados (credenciales, URLs, etc. - generados por la action de create)
+- `dimensions`: link dimensions
+- `attributes`: exported parameters (credentials, URLs, etc., generated by the create action)
 
-### Verificar resultado
+### Verify
 
-```bash
-# Verificar estado del link creado
-np-api fetch-api "/link/<link_id>"
+- Link state: `np_read {entity: "link", id: "<link_id>"}`
+- If it failed, the link's actions: `np_list {entity: "link/action", params: {linkId: "<link_id>"}}`
 
-# Si fallo, revisar actions del link
-np-api fetch-api "/link/<link_id>/action"
-```
+### Automatically injected parameters
 
-### Parametros inyectados automaticamente
+Creating an active link makes the system inject parameters (environment variables) into the application automatically.
 
-Al crear un link activo, el sistema inyecta automaticamente parametros (variables de entorno) en la aplicacion.
+#### Which attributes are exported
 
-#### Que atributos se exportan
+The `export` field in the `attributes.schema` of the **service specification** and the **link specification** decides which attributes become parameters:
 
-El campo `export` en el `attributes.schema` del **service specification** y del **link specification** determina que atributos se convierten en parametros:
-
-| Valor de `export` | Comportamiento |
+| `export` value | Behavior |
 |---|---|
-| `true` | Se exporta como parametro `plaintext`, `secret: false` |
-| `{"type": "environment_variable", "secret": true}` | Se exporta como parametro **secreto** |
-| `false` o ausente | NO se exporta |
+| `true` | Exported as a `plaintext` parameter, `secret: false` |
+| `{"type": "environment_variable", "secret": true}` | Exported as a **secret** parameter |
+| `false` or absent | NOT exported |
 
-Ejemplo del service specification de SQS Queue:
-- `queue_arn`: `export: true` → se exporta
-- `dead_letter_arn`: `export: true` → se exporta (si tiene valor)
-- `visibility_timeout`: sin `export` → NO se exporta
+Example from the SQS Queue service specification:
+- `queue_arn`: `export: true` → exported
+- `dead_letter_arn`: `export: true` → exported (if it has a value)
+- `visibility_timeout`: no `export` → NOT exported
 
-Ejemplo del link specification de database-user (Postgres):
-- `username`: `export: true` → se exporta como plaintext
-- `password`: `export: {"type": "environment_variable", "secret": true}` → se exporta como **secreto**
-- `permisions`: `export: false` → NO se exporta
+Example from the database-user link specification (Postgres):
+- `username`: `export: true` → exported as plaintext
+- `password`: `export: {"type": "environment_variable", "secret": true}` → exported as a **secret**
+- `permisions`: `export: false` → NOT exported
 
-#### Convencion de nombre de parametros
+#### Parameter naming convention
 
-Los parametros se nombran automaticamente con la convencion:
+Parameters are named automatically with the convention:
 
 ```
 <SERVICE_NAME_UPPER_SNAKE>_<ATTRIBUTE_KEY_UPPER>
 ```
 
-Donde:
-- `SERVICE_NAME_UPPER_SNAKE`: nombre del servicio convertido a UPPER_SNAKE_CASE (ej: "test sqs capture" → `TEST_SQS_CAPTURE`)
-- `ATTRIBUTE_KEY_UPPER`: clave del atributo en mayusculas (ej: `queue_arn` → `QUEUE_ARN`)
+Where:
+- `SERVICE_NAME_UPPER_SNAKE`: service name converted to UPPER_SNAKE_CASE (e.g. "test sqs capture" → `TEST_SQS_CAPTURE`)
+- `ATTRIBUTE_KEY_UPPER`: attribute key in uppercase (e.g. `queue_arn` → `QUEUE_ARN`)
 
-Ejemplos:
-| Servicio | Atributo | Parametro generado |
+Examples:
+| Service | Attribute | Generated parameter |
 |---|---|---|
 | "test sqs capture" | `queue_arn` | `TEST_SQS_CAPTURE_QUEUE_ARN` |
 | "consulting-prices" | `hostname` | `CONSULTING_PRICES_DB_HOSTNAME` |
-| "consulting-prices" | `password` (del link) | `CONSULTING_PRICES_DB_PASSWORD` |
+| "consulting-prices" | `password` (from the link) | `CONSULTING_PRICES_DB_PASSWORD` |
 
-#### Propiedades de los parametros inyectados
+#### Properties of the injected parameters
 
-- `read_only: true` — no se pueden modificar manualmente
-- `type: environment` — variables de entorno
-- `encoding: plaintext` o `secret` segun el `export` del schema
-- Los valores reales estan en el array `values[]` del parametro (no en un campo `value` top-level)
+- `read_only: true`: cannot be modified manually
+- `type: environment`: environment variables
+- `encoding: plaintext` or `secret` per the schema's `export`
+- The real values are in the parameter's `values[]` array (not in a top-level `value` field)
 
-#### Dimensions y alcance
+#### Dimensions and scope
 
-- `dimensions: {}` en el link → los parametros se inyectan **sin filtro dimensional** (aplica a todos los scopes)
-- `dimensions: {"environment": "production"}` → solo se inyectan en scopes que matcheen esa dimension
+- `dimensions: {}` on the link → parameters are injected **with no dimensional filter** (apply to all scopes)
+- `dimensions: {"environment": "production"}` → injected only in scopes matching that dimension
 
-### Notas
+### Notes
 
-- Para link specs con `use_default_actions: false`: el link requiere `"status": "active"` en el POST (un solo request), queda activo de inmediato
-- Para link specs con `use_default_actions: true`: se necesitan DOS requests (POST /link + POST /link/{id}/action). El link se crea en `pending`, el segundo request crea la action, un agent la procesa, provisiona recursos, y transiciona a `active`
-- Las dimensions del link determinan a que scopes se exportan los parametros (variables de entorno)
-- Un servicio puede tener multiples links a diferentes aplicaciones
-- La convencion de nombre del link es `lnk <slug-del-service>` pero el usuario puede elegir otro nombre
-- Si el servicio tiene dimensions (ej: environment=production), el link deberia tener dimensions compatibles
-- **No se puede linkear un servicio que no este en la lista de "Available"** (el campo `linkable_to` del service debe matchear el NRN de la aplicacion)
-- Despues de linkear, los nuevos parametros requieren un re-deploy para estar disponibles en el runtime
+- Link specs with `use_default_actions: false`: the link needs `"status": "active"` in the create (one request), it is active immediately
+- Link specs with `use_default_actions: true`: TWO requests are needed (link create + link action create). The link is created `pending`, the second request creates the action, an agent processes it, provisions resources, and moves it to `active`
+- The link's dimensions decide which scopes the parameters (environment variables) are exported to
+- A service can have several links to different applications
+- The link name convention is `lnk <service-slug>` but the user can choose another
+- If the service has dimensions (e.g. environment=production), the link should have compatible dimensions
+- **A service not in the "Available" list cannot be linked** (the service's `linkable_to` must match the application NRN)
+- After linking, the new parameters need a re-deploy to be available at runtime
 
 ---
 
-## @action DELETE /link/{id}
+## @action Delete a link
 
-Elimina un link existente. Existen dos metodos segun el tipo de link.
+Deletes an existing link. There are two methods depending on the link type.
 
-### Metodo 1: DELETE directo (links sin default actions)
+### Method 1: direct DELETE (links without default actions)
 
-Para links cuya link specification tiene `use_default_actions: false` (ej: SQS, Redis):
+For links whose link specification has `use_default_actions: false` (e.g. SQS, Redis):
 
-1. Verificar el link: `np-api fetch-api "/link/<link_id>"`
-2. Confirmar con el usuario
-3. Ejecutar: `DELETE /link/{id}`
-4. Verificar eliminacion
+1. Check the link: `np_read {entity: "link", id: "<link_id>"}`
+2. Confirm with the user
+3. Execute: `np_delete {entity: "link", id: "<link_id>"}`
+4. Verify the deletion
 
-```bash
-action-api.sh exec-api --method DELETE --data '{}' "/link/<link_id>"
-```
+Deletion is immediate (HTTP 200/204, no body).
 
-La eliminacion es inmediata (HTTP 200/204, sin body).
+### Method 2: action-based (links with default actions): RECOMMENDED
 
-### Metodo 2: Action-based (links con default actions) — RECOMENDADO
+For links whose link specification has `use_default_actions: true` (e.g. database-user for Postgres):
 
-Para links cuya link specification tiene `use_default_actions: true` (ej: database-user para Postgres):
+> **IMPORTANT**: this is the method the nullplatform UI uses and it is the recommended one because it runs the full deprovisioning (deletes the DB user, revokes permissions, etc.). A forced DELETE is a shortcut that skips deprovisioning.
 
-> **IMPORTANTE**: Este es el metodo que usa la UI de Nullplatform y es el recomendado porque
-> ejecuta el deprovisioning completo (elimina usuario DB, revoca permisos, etc.).
-> El `DELETE /link/{id}?force=true` es un atajo que salta el deprovisioning.
+#### Step 1: Get the delete action specification
 
-#### Paso 1: Obtener la delete action specification
+1. `np_read {entity: "link", id: "<link_id>"}` and take `specification_id`
+2. `np_list {entity: "link_specification/action_specification", params: {linkSpecificationId: "<link_spec_id>"}}`, keep the one with `type: "delete"`
 
-```bash
-# Obtener la link specification del link
-np-api fetch-api "/link/<link_id>"
-# Del response, obtener specification_id
+#### Step 2: Confirm with the user
 
-# Obtener action specifications de la link specification
-np-api fetch-api "/link_specification/<link_spec_id>/action_specification"
-# Filtrar la de type: "delete"
-```
+#### Step 3: Execute
 
-#### Paso 2: Confirmar con el usuario
+`np_create {entity: "link/action", params: {linkId: "<link_id>"}, body: {...}}`:
 
-#### Paso 3: Ejecutar
-
-```bash
-action-api.sh exec-api --method POST --data '{
-  "name": "delete-<slug-del-link>",
+```json
+{
+  "name": "delete-<link-slug>",
   "specification_id": "<delete_action_spec_id>",
-  "parameters": { <campos_del_schema> }
-}' "/link/<link_id>/action"
+  "parameters": { <fields of the schema> }
+}
 ```
 
-#### Paso 4: Verificar
+#### Step 4: Verify
 
-```bash
-np-api fetch-api "/link/<link_id>"
-```
+`np_read {entity: "link", id: "<link_id>"}`
 
-El link pasa por: `active` → `deleting` → (eliminado).
+The link goes `active` → `deleting` → (deleted).
 
-**IMPORTANTE**: La eliminacion via action es **asincrona**. El link no desaparece inmediatamente.
-Hay que esperar a que el agent procese la delete action y el link pase a estado eliminado.
+**IMPORTANT**: deletion via action is **asynchronous**. The link doesn't disappear immediately. Wait for the agent to process the delete action and the link to reach the deleted state.
 
-### Metodo alternativo: Force DELETE (no recomendado)
+### Alternative method: force DELETE (not recommended)
 
-Para links con `use_default_actions: true`, se puede forzar el DELETE directo:
+For links with `use_default_actions: true`, a direct DELETE can be forced with the query param `force=true`: `np_delete {entity: "link", id, filters: {force: true}}`.
 
-```bash
-action-api.sh exec-api --method DELETE --data '{}' "/link/<link_id>?force=true"
-```
+**WARNING**: it deletes the link record but does **NOT run deprovisioning**. Resources (DB user, permissions) are left orphaned. Last resort only.
 
-**ATENCION**: Esto elimina el registro del link pero **NO ejecuta deprovisioning**.
-Los recursos (usuario DB, permisos) quedan huerfanos. Usar solo como ultimo recurso.
+### Notes
 
-### Notas
-
-- Se pueden eliminar links en cualquier status (active, pending, failed)
-- Al eliminar un link, los parametros exportados se eliminan de los scopes afectados
-- Requiere un re-deploy para que los cambios se reflejen en runtime
-- **Un servicio no puede eliminarse mientras tenga links activos o en proceso de eliminacion**
-- La eliminacion de links con default actions es asincrona — verificar que todos los links
-  hayan terminado de eliminarse antes de intentar borrar el servicio
+- Links can be deleted in any status (active, pending, failed)
+- Deleting a link removes the exported parameters from the affected scopes
+- It needs a re-deploy for the changes to reflect at runtime
+- **A service cannot be deleted while it has active links or links being deleted**
+- Deleting links with default actions is asynchronous: verify all links finished deleting before trying to delete the service

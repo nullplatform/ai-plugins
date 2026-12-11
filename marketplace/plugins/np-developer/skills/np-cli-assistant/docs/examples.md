@@ -66,23 +66,21 @@
 
 > **Key principle**: If a command is not listed in the supported or unsupported list, the user can run `np <resource> --help` to check if it exists.
 
-## Example 4: Unsupported GET via API
+## Example 4: Unsupported read, answered with the MCP tool
 
 - **User says**: "Read notification event `<notification-id>`"
-- **Result**: "This operation is not currently supported by the `np` CLI. You can use the REST API instead:"
-  ```bash
-  curl -L -H "Authorization: Bearer $NP_TOKEN" \
-    "https://api.nullplatform.com/notification/<notification-id>"
+- **Result**: "This operation is not currently supported by the `np` CLI. The MCP tool reads it:"
+  ```
+  np_read {entity: "notification", id: "<notification-id>"}
   ```
   Docs: https://docs.nullplatform.com/docs/api/notification-event-read
 
 ## Example 5: Unsupported mutating operation
 
 - **User says**: "How do I list notifications with the CLI?"
-- **Result**: "This operation is not currently supported by the `np` CLI. You can use the REST API instead:"
-  ```bash
-  curl -L -H "Authorization: Bearer $NP_TOKEN" \
-    "https://api.nullplatform.com/notification"
+- **Result**: "This operation is not currently supported by the `np` CLI. The MCP tool lists them:"
+  ```
+  np_list {entity: "notification"}
   ```
   Docs: https://docs.nullplatform.com/docs/api/notification-list
 

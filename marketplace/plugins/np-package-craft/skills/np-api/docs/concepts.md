@@ -36,7 +36,7 @@ They are not fixed to a hierarchy level.
 | **Dimension** | Variation axes (environment, country, region). Cascade to NRN children | `dimensions.md` |
 | **Entity Hook** (Action) | Lifecycle interceptors (before/after create/write/delete) | `entity-hooks.md` |
 | **Notification Channel** | Alert destination: Slack, email, webhook, agent | `workflows.md` |
-| **NRN Config** | Hierarchical key-value store with inheritance and merge (potentially deprecated) | - |
+| **NRN Config** | Hierarchical key-value store with inheritance and merge (potentially deprecated) | `nrn.md` |
 | **Runtime Configuration** | Reusable environments for scopes (potentially deprecated) | `runtime-configuration.md` |
 
 ## Cross-cutting Entities
@@ -44,24 +44,20 @@ They are not fixed to a hierarchy level.
 | Entity | Description |
 |--------|-------------|
 | **Agent** | Outbound-only runtime on client infrastructure, executes commands via control plane. See `infrastructure.md` |
-| **Agent Command** | Remote command executed via control plane (e.g., diagnostic dump) |
+| **Agent Command** | Remote command executed via control plane (e.g., diagnostic dump). See `agent-commands.md` |
 | **Template** | Application template (React, Node.js, Java, etc) |
 | **Catalog Specification** | Per-entity metadata schema (formerly "Metadata Specification"). See `metadata.md` |
 | **Report** | Analytics and compliance reports |
 | **User** | Human users and service accounts |
 | **API Key** | Programmatic credentials with assigned roles (grants). See `api-keys.md` |
 
-## Microservices and URL Prefixes
+## Entity names, not URLs
 
-The public API (`api.nullplatform.com`) is a gateway that routes to different microservices.
-Most endpoints go directly without prefix, but some microservices require a prefix:
-
-| Prefix | Microservice | Endpoints |
-|--------|-------------|-----------|
-| *(none)* | `api.nullplatform.io` (core) | account, namespace, application, scope, deployment, build, release, template, etc. |
-| `/metadata/` | `metadata.nullplatform.io` | metadata_specification, {entity}/{id} (entity metadata) |
-
-**Example**: `np-api fetch-api "/metadata/metadata_specification?entity=application&nrn=..."` reaches `metadata.nullplatform.io/metadata_specification`.
+The public API is a gateway that routes to several microservices
+(core, metadata, notifications, providers, reports). The server resolves which one owns an
+operation from the **entity name** (`np_list {entity: "metadata/metadata_specification"}`,
+`np_list {entity: "notification/channel"}`): never build a URL. `np_describe {entity}` shows the
+operations each entity has.
 
 ## Key Concepts
 
@@ -96,9 +92,9 @@ organization=123:account=456:namespace=789:application=101:scope=202
 channels, runtime configurations) are created at an NRN level and cascade to children. Children
 inherit and can extend (but not duplicate) the parent's configuration.
 
-**NRN as config store** (potentially deprecated): The `/nrn/{nrn_string}` endpoint works
-as a hierarchical key-value store with automatic inheritance, JSON object merge, namespaces and
-profiles. Recommended to use platform settings/providers instead.
+**NRN as config store** (potentially deprecated): the `nrn` entity works as a hierarchical
+key-value store with automatic inheritance, JSON object merge, namespaces and profiles.
+Recommended to use platform settings/providers instead.
 
 **Wildcards**: Some endpoints support wildcards in NRN (`account=*`) to scan
 all children of a level.
@@ -115,59 +111,41 @@ all children of a level.
 
 **API Key**: active → revoked
 
-## CLI Usage
+## Tools
 
-```bash
-np-api                                  # Shows this entity map
-np-api search-endpoint <term>           # Search endpoints by term
-np-api describe-endpoint <endpoint>     # Complete endpoint documentation
-np-api fetch-api <url>                  # Execute API request
-```
+| Original | Tool |
+|----------|------|
+| `np-api` (this entity map) | `np_skill_read {name: "np-api", path: "docs/concepts.md"}` |
+| `np-api check-auth` | `np_auth_status` |
+| `np-api search-endpoint <term>` | `np_describe {query: "<term>"}` |
+| `np-api describe-endpoint <endpoint>` | `np_describe {entity: "<entity>", include_body_schema: true}` |
 
-### Examples
+Examples: `np_describe {query: "deployment"}` lists the deployment endpoints;
+`np_describe {entity: "deployment"}` documents them; `np_read {entity: "application", id: "123"}`.
 
-```bash
-np-api search-endpoint deployment       # List all deployment endpoints
-np-api describe-endpoint /deployment    # Documentation for GET /deployment
-np-api fetch-api "/application/123"
-```
+## Bootstrap - Discovery from the session
 
-## Bootstrap - Discovery from the JWT
-
-The only guaranteed data at startup is the `organization_id`, extracted from the JWT token
-(shown by `check-auth`). Accounts, namespaces, or applications may not always exist.
+The only guaranteed data at startup is the `organization_id`, which `np_auth_status` returns.
+Accounts, namespaces, or applications may not always exist.
 
 The discovery chain to navigate the hierarchy is:
 
 ```
-organization_id (from JWT)
-  → GET /account?organization_id=<org_id>           → list accounts
-    → GET /namespace?account_id=<account_id>         → list namespaces
-      → GET /application?namespace_id=<namespace_id> → list applications
+organization_id (np_auth_status)
+  → np_list {entity: "account", filters: {organization_id}}       → list accounts
+    → np_list {entity: "namespace", filters: {account_id}}         → list namespaces
+      → np_list {entity: "application", filters: {namespace_id}}   → list applications
 ```
 
-### Complete Example
+### Complete example
 
-```bash
-# 1. Get organization_id from token (check-auth shows it)
-np-api check-auth
-# Output: Organization ID: 1
-
-# 2. List organization accounts
-np-api fetch-api "/account?organization_id=1"
-# Result: accounts with id, name, slug, status, repository_prefix, nrn
-
-# 3. Choose an account and list its namespaces
-np-api fetch-api "/namespace?account_id=2&status=active&limit=50"
-# Result: namespaces with id, name, slug, status, nrn
-
-# 4. Choose a namespace and list its applications
-np-api fetch-api "/application?namespace_id=3&status=active&limit=100"
-# Result: applications with id, name, slug, status, template_id, repository_url, nrn
-```
+1. `np_auth_status` → organization id, e.g. `1`
+2. `np_list {entity: "account", filters: {organization_id: "1"}}` → accounts with id, name, slug, status, repository_prefix, nrn
+3. Choose an account: `np_list {entity: "namespace", filters: {account_id: "2", limit: 50}}` → namespaces with id, name, slug, status, nrn
+4. Choose a namespace: `np_list {entity: "application", filters: {namespace_id: "3", limit: 100}}` → applications with id, name, slug, status, template_id, repository_url, nrn
 
 ### Notes
 - Each level may have no children (e.g., namespace without applications if we're creating the first one)
-- Filter by `status=active` to exclude inactive/archived entities
+- `status` is not a declared filter of `account`/`namespace`/`application` lists: from the result, keep the `active` ones
 - All list responses are paginated with `paging` and `results`
 - Each entity's `nrn` contains the complete hierarchy up to that level

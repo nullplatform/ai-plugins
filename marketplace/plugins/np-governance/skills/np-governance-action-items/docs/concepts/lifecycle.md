@@ -1,19 +1,19 @@
 # Lifecycle: Action Items
 
-## Estados (enum)
+## States (enum)
 
 | Status | Description |
 |--------|-------------|
-| `open` | Estado inicial, en progreso |
-| `pending_deferral` | Esperando aprobación para diferir (cuando la policy del servicio de aprobaciones lo requiere) |
-| `deferred` | Diferido hasta `deferred_until`. Al vencer NO se reabre solo salvo que la plataforma tenga activo el job de expiración (ver nota abajo); si no, queda `deferred` hasta un `reopen` manual |
-| `pending_verification` | Esperando verificación antes de marcar resuelto (cuando la policy del servicio de aprobaciones lo requiere) |
-| `resolved` | Resuelto exitosamente. Set `resolved_at`. Terminal |
-| `pending_rejection` | Esperando aprobación para rechazar (cuando la policy del servicio de aprobaciones lo requiere) |
-| `rejected` | Rechazado intencionalmente. Terminal |
-| `closed` | Cerrado por su creador (el flujo equivalente a "ya no aplica"). Terminal |
+| `open` | Initial state, in progress |
+| `pending_deferral` | Waiting for approval to defer (when the approvals service policy requires it) |
+| `deferred` | Deferred until `deferred_until`. When it expires it does NOT reopen by itself unless the platform has the expiration job active (see note below); otherwise it stays `deferred` until a manual `reopen` |
+| `pending_verification` | Waiting for verification before being marked resolved (when the approvals service policy requires it) |
+| `resolved` | Resolved successfully. Sets `resolved_at`. Terminal |
+| `pending_rejection` | Waiting for approval to reject (when the approvals service policy requires it) |
+| `rejected` | Rejected on purpose. Terminal |
+| `closed` | Closed by its creator (the "no longer applies" flow). Terminal |
 
-## Transiciones válidas
+## Valid transitions
 
 ```
                   ┌──────────────────────────────────────────┐
@@ -31,65 +31,62 @@
   deferred  resolved   rejected
   (auto                          
    reopen)
-                                  
-                                          
-                                          
 ```
 
-### Detalle por flujo
+### Detail per flow
 
-Las transiciones se disparan **solo** con los endpoints POST de acción (`defer` / `reject` / `resolve` / `reopen` / `close`). Que un `defer` / `reject` / `resolve` requiera aprobación lo decide la **política de aprobaciones de la plataforma**, no la `config` del item. Cuando se requiere aprobación, la acción deja el item en el `pending_*` correspondiente y crea un pedido de aprobación; cuando el reviewer decide, la plataforma completa el flujo — el item transiciona, el reviewer queda como `actor` en el audit log y su mensaje (`review_message`) se registra como comment y detalle de audit. Un agente/consumidor **no puede aprobar ni denegar** por esta API: solo puede consultar el status con `GET` y esperar.
+Transitions are triggered **only** with the action calls: `np_create {entity: "action_item/defer" | "action_item/reject" | "action_item/resolve" | "action_item/reopen" | "action_item/close", id, body}` (writes need this connection's token to allow them; confirm with the user first). Whether a `defer` / `reject` / `resolve` requires approval is decided by the **platform approvals policy**, not by the item's `config`. When approval is required, the action leaves the item in the matching `pending_*` and creates an approval request; when the reviewer decides, the platform completes the flow: the item transitions, the reviewer is recorded as `actor` in the audit log and their message (`review_message`) is recorded as a comment and audit detail. An agent/consumer **cannot approve or deny** through this API: it can only read the status with `np_read {entity: "action_item", id}` and wait.
 
-En `defer` / `reject` / `resolve`, el campo opcional `category` (string libre 1-100) se registra únicamente en el audit log; no afecta la lógica de estado.
+In `defer` / `reject` / `resolve`, the optional `category` field (free string 1-100) is recorded only in the audit log; it does not affect state logic.
 
 **Defer (request)**:
-1. `POST /governance/action_item/:id/defer` con `{defer_until, reason?, category?, actor?}`. `defer_until` acepta formato `date` (`YYYY-MM-DD`) o `date-time`.
-2. Si la policy de aprobaciones lo requiere → status pasa a `pending_deferral` y se crea el pedido de aprobación.
-3. Si no → status pasa directo a `deferred`, set `deferred_until`, increment `deferral_count`. Si se dio `reason`, se persiste también como comment.
-4. Validaciones: `config.max_deferral_count` y `config.max_deferral_days` (ambos vigentes) no pueden superarse.
+1. `np_create {entity: "action_item/defer", id, body: {defer_until, reason, category?}}`. `defer_until` accepts `date` (`YYYY-MM-DD`) or `date-time`. The public OpenAPI requires `reason` (min 10 characters).
+2. If the approvals policy requires it → status becomes `pending_deferral` and an approval request is created.
+3. Otherwise → status goes straight to `deferred`, sets `deferred_until`, increments `deferral_count`. If `reason` was given, it is also persisted as a comment.
+4. Validations: `config.max_deferral_count` and `config.max_deferral_days` (both in force) cannot be exceeded.
 
 **Defer (approval)**:
-- Lo completa la plataforma cuando el reviewer decide (ver arriba).
-- Aprobado → `deferred` (set `deferred_until`, increment `deferral_count`). Si el reviewer dejó `review_message`, queda como comment y en el audit.
-- Denegado o cancelado → vuelve a `open` con un comment automático: el `review_message` del reviewer o, si no hay, un fallback fijo (`Deferral request was denied during approval.` / `Deferral request was withdrawn before approval.`).
+- Completed by the platform when the reviewer decides (see above).
+- Approved → `deferred` (sets `deferred_until`, increments `deferral_count`). If the reviewer left a `review_message`, it is a comment and in the audit.
+- Denied or cancelled → back to `open` with an automatic comment: the reviewer's `review_message` or, if none, a fixed fallback (`Deferral request was denied during approval.` / `Deferral request was withdrawn before approval.`).
 
-**Auto-reopen de deferred**:
-- La reapertura al vencer (`status=deferred` con `deferred_until <= NOW()` → `open`, audit action `deferral_expired`) existe en la API como operación (`reopenExpiredDeferrals`) pero **no la dispara ningún scheduler dentro del servicio**: depende de un job de plataforma externo que la invoque. Si ese job no está activo en tu deployment, los items diferidos NO vuelven a `open` solos — hay que reabrirlos con `reopen_action_item.sh`. Confirmá con el equipo de plataforma si el job corre en tu entorno.
+**Auto-reopen of deferred**:
+- Reopening on expiry (`status=deferred` with `deferred_until <= NOW()` → `open`, audit action `deferral_expired`) exists in the API as an operation (`reopenExpiredDeferrals`) but **no scheduler inside the service triggers it**: it depends on an external platform job that calls it. If that job is not active in your deployment, deferred items do NOT return to `open` by themselves: reopen them with `np_create {entity: "action_item/reopen", id, body: {}}`. Confirm with the platform team whether the job runs in your environment.
 
 **Resolve (request)**:
-- `POST /governance/action_item/:id/resolve` con `{resolution?, evidence_url?, category?, actor?}` — sin campos requeridos; body estricto (claves extra → 400). `resolution` se persiste también como comment.
-- Si la policy de aprobaciones lo requiere → `pending_verification`.
-- Si no → `resolved` directo, set `resolved_at`.
+- `np_create {entity: "action_item/resolve", id, body: {resolution?, evidence_url?, category?}}`: no required fields; strict body (extra keys → 400). `resolution` is also persisted as a comment.
+- If the approvals policy requires it → `pending_verification`.
+- Otherwise → `resolved` directly, sets `resolved_at`.
 
 **Resolve (approval)**:
-- Lo completa la plataforma cuando el reviewer decide (ver arriba).
-- Aprobado → `resolved` (set `resolved_at`).
-- Denegado o cancelado → vuelve a `open` con un comment automático (`review_message` del reviewer o el fallback de Resolution).
+- Completed by the platform when the reviewer decides (see above).
+- Approved → `resolved` (sets `resolved_at`).
+- Denied or cancelled → back to `open` with an automatic comment (the reviewer's `review_message` or the Resolution fallback).
 
 **Reject (request)**:
-- `POST /governance/action_item/:id/reject` con `{reason, category?, actor?}` — **`reason` es requerido** (1-2000 chars) y se persiste como comment.
-- Si la policy de aprobaciones lo requiere → `pending_rejection`.
-- Si no → `rejected` directo.
+- `np_create {entity: "action_item/reject", id, body: {reason, category?}}`: **`reason` is required** (1-2000 chars upstream; the public OpenAPI states min 20) and is persisted as a comment.
+- If the approvals policy requires it → `pending_rejection`.
+- Otherwise → `rejected` directly.
 
 **Reject (approval)**:
-- Lo completa la plataforma cuando el reviewer decide (ver arriba).
-- Aprobado → `rejected`.
-- Denegado o cancelado → vuelve a `open` con un comment automático (`review_message` del reviewer o el fallback de Rejection).
+- Completed by the platform when the reviewer decides (see above).
+- Approved → `rejected`.
+- Denied or cancelled → back to `open` with an automatic comment (the reviewer's `review_message` or the Rejection fallback).
 
 **Reopen** (manual):
-- `POST /governance/action_item/:id/reopen` desde `rejected` o `deferred` → `open`. El body se ignora por completo — la identidad (`actor`) se resuelve del token; este endpoint no tiene canal de `actor` en el body. Limpia `resolved_at` y `deferred_until`.
+- `np_create {entity: "action_item/reopen", id, body: {}}` from `rejected` or `deferred` → `open` (the public OpenAPI also lists `closed`). The actor comes from the token. Clears `resolved_at` and `deferred_until`.
 
 **Close**:
-- `POST /governance/action_item/:id/close` con `{reason?}` desde `open` → `closed`. `reason` se registra en el audit log. Set `resolved_at`. Terminal.
+- `np_create {entity: "action_item/close", id, body: {reason?}}` from `open` → `closed`. `reason` is recorded in the audit log. Sets `resolved_at`. Terminal.
 
-### Cambios de status: solo vía endpoints de acción
+### Status changes: only via action calls
 
-Las transiciones de estado se hacen **exclusivamente** con los endpoints POST de acción de arriba. Un intento de cambiar `status` vía `PATCH` / `PUT` se deniega con **401** (el stack de auth mapea toda denegación de autorización a 401, no a 403). El claim `governance:action_item:update` alcanza para editar campos (`PATCH` / `PUT`) y agregar comentarios, pero **no** para cambiar el status.
+State transitions are done **exclusively** with the action calls above. An attempt to change `status` via `np_patch` on the item is denied with **401** (the auth stack maps every authorization denial to 401, not 403). The `governance:action_item:update` claim is enough to edit fields and add comments, but **not** to change the status.
 
-## Estados terminales
+## Terminal states
 
-`resolved`, `rejected`, `closed`. No se permite transición saliente excepto `reopen` (rejected/deferred → open).
+`resolved`, `rejected`, `closed`. No outgoing transition is allowed except `reopen` (rejected/deferred → open).
 
 ## Audit log
 
-Cada transición se registra automáticamente en `audit_logs`. Cada entrada incluye el `actor`, el `from`/`to` del status y, según el caso, `reason`, `category`, `resolution`, `evidence_url`, `deferred_until`, `review_message` o `comment`. En las entradas generadas por una aprobación, el `actor` es el **reviewer**. Ver el vocabulario completo de `action` en `model.md`.
+Every transition is recorded automatically in `audit_logs`. Each entry includes the `actor`, the `from`/`to` of the status and, depending on the case, `reason`, `category`, `resolution`, `evidence_url`, `deferred_until`, `review_message` or `comment`. In entries generated by an approval, the `actor` is the **reviewer**. See the full `action` vocabulary in `model.md`. Reading the audit log itself is not possible on this server (needs CLI: the audit-logs endpoint has no tool); comments record most reasons.

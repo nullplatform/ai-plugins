@@ -1,182 +1,153 @@
 # Scopes
 
-Acciones de escritura para scopes (ambientes/targets de deployment).
+Write actions for scopes (deployment environments/targets).
 
-## @action POST /scope
+Writes (`np_create`, `np_patch`, `np_delete`) go through only if this connection's token allows them. Confirm with the user first.
 
-Crea un nuevo scope en una aplicación.
+Note on reads: `np_read` takes no query params, so `?include_messages=true` is not reachable through it. Use `np_list` with `include_messages: true` and filters that narrow to the entity (e.g. `np_list {entity: "scope", filters: {application_id, include_messages: true}}`), then take the scope you want.
 
-### Flujo obligatorio de creación
+## @action Create a scope
 
-**IMPORTANTE**: Crear un scope requiere un proceso de discovery previo. NO asumir valores.
-Seguir estos pasos en orden:
+Creates a new scope in an application.
 
-> **IMPORTANTE**: Este flujo usa `/np-api fetch-api` para LECTURA (discovery, pasos 1-5)
-> y `/np-developer-actions exec-api` para ESCRITURA (paso 8). NUNCA usar `curl` ni
-> `/np-api` para operaciones POST/PUT/DELETE.
+### Mandatory creation flow
 
-> **Tip:** los pasos 2–5 de discovery (scope_types, capabilities, dimensions, approvals, scopes existentes) son **independientes entre sí** una vez que se tiene el NRN de la aplicación del Paso 1. Pueden ejecutarse **en paralelo**. Medido en uso real, paralelizar 4 queries reduce el tiempo total de ~3.3 s a ~1.0 s, con resultados idénticos.
+**IMPORTANT**: creating a scope needs prior discovery. Do NOT assume values. Follow these steps in order:
 
-#### Paso 0: Resolver app_id por nombre (np-lake)
+> Discovery (steps 1-5) uses `np_lake_query` / `np_list` / `np_read`. The write (step 8) uses `np_create`.
 
-Si el usuario proporciona un nombre de aplicacion en lugar de un ID:
+> **Tip:** steps 2-5 of discovery (scope_types, capabilities, dimensions, approvals, existing scopes) are **independent** once you have the application NRN from step 1. Issue them **in parallel**.
+
+#### Step 0: Resolve app_id by name (lake)
+
+If the user gives an application name instead of an id:
 
 ```sql
 SELECT app_id, app_name, application_slug, status, nrn
 FROM core_entities_application FINAL
-WHERE _deleted = 0 AND app_name ILIKE '%termino%'
+WHERE _deleted = 0 AND app_name ILIKE {term:String}
 LIMIT 10
 ```
 
-Ejecutar via `/np-lake`. Si np-lake no esta disponible, el usuario debe proporcionar el app_id directamente.
+Run with `np_lake_query {sql, params: {term: "%text%"}}`. If the lake is unavailable, the user must give the app_id.
 
-#### Paso 1: Obtener datos de la aplicación
+#### Step 1: Application data
 
-```bash
-# Obtener detalles de la aplicación (necesitamos el NRN completo)
-np-api fetch-api "/application/<app_id>"
-```
+`np_read {entity: "application", id: "<app_id>"}`
 
-Del NRN extraer `organization_id`, `account_id`, `namespace_id` y `application_id`.
-El NRN completo de la aplicación se usa en los pasos siguientes (URL-encoded).
+From the NRN take `organization_id`, `account_id`, `namespace_id` and `application_id`. The application's full NRN is used in the next steps.
 
-Formato NRN: `organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>`
-URL-encoded: `organization%3D<org_id>%3Aaccount%3D<acc_id>%3Anamespace%3D<ns_id>%3Aapplication%3D<app_id>`
+NRN format: `organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>`
 
-#### Paso 1b: Verificar scopes existentes (np-lake)
+#### Step 1b: Existing scopes (lake)
 
-Antes de crear, verificar que no exista un scope similar (evitar duplicados):
+Before creating, check that no similar scope exists (avoid duplicates):
 
 ```sql
 SELECT id, name, scope_slug, type, status, provider, tier
 FROM core_entities_scope FINAL
-WHERE _deleted = 0 AND application_id = {app_id}
+WHERE _deleted = 0 AND application_id = {app_id:UInt64}
 ORDER BY name
 ```
 
-Ejecutar via `/np-lake`. Mostrar al usuario los scopes existentes antes de proceder con la creacion.
+Show the user the existing scopes before proceeding.
 
-#### Paso 2: Descubrir tipos de scope disponibles (scope_type)
+#### Step 2: Discover available scope types (scope_type)
 
-Los tipos de scope NO son fijos. Cada organización/account puede tener diferentes tipos.
-Se descubren consultando el endpoint `/scope_type` con el NRN de la aplicación.
+Scope types are NOT fixed. Each organization/account can have different types. Discover them with the application NRN:
 
-```bash
-# Listar tipos de scope disponibles
-np-api fetch-api "/scope_type?nrn=<app_nrn_encoded>&status=active&include=capabilities,wildcard,available"
-```
+`np_list {entity: "scope_type", filters: {nrn: "<app_nrn>", status: "active", include: "capabilities,wildcard,available"}}`
 
-**Mostrar al usuario TODOS los tipos con `status: active`**, independientemente del campo `available`.
-El campo `available` es solo informativo (indica si el provider está pre-configurado), pero **NO
-bloquea la creación del scope**. La UI de Nullplatform muestra todos los tipos activos como
-opciones seleccionables, incluso los que tienen `available: false`.
+**Show the user ALL types with `status: active`**, regardless of the `available` field. `available` is informational only (whether the provider is pre-configured) and does **NOT block** scope creation. The nullplatform UI shows every active type as selectable, including `available: false` ones.
 
-Campos clave de cada scope_type:
+Key fields of each scope_type:
 
-| Campo | Descripción |
+| Field | Description |
 |-------|-------------|
-| `id` | ID numérico del tipo |
-| `type` | Tipo para el POST: `web_pool`, `web_pool_k8s`, `serverless`, `custom` |
-| `name` | Nombre amigable (ej: "Server instances", "Kubernetes", "Serverless", "Scheduled Task") |
-| `description` | Descripción del tipo |
-| `provider_type` | `null_native` o `service` |
-| `provider_id` | ID del provider para el POST (ej: `"web_pool_k8s"` o un UUID) |
-| `available` | Boolean — solo informativo, NO bloquea la creación. La UI muestra todos los tipos |
-| `parameters.schema` | Schema de capabilities (solo para tipo `custom`) |
+| `id` | Numeric type id |
+| `type` | Type for the create: `web_pool`, `web_pool_k8s`, `serverless`, `custom` |
+| `name` | Friendly name (e.g. "Server instances", "Kubernetes", "Serverless", "Scheduled Task") |
+| `description` | Type description |
+| `provider_type` | `null_native` or `service` |
+| `provider_id` | Provider id for the create (e.g. `"web_pool_k8s"` or a UUID) |
+| `available` | Boolean, informational only, does NOT block creation. The UI shows all types |
+| `parameters.schema` | Capabilities schema (only for `custom` type) |
 
-Ejemplo de resultado:
+Example result:
 
-| Nombre | Tipo | Provider ID | Available |
-|--------|------|-------------|-----------|
+| Name | Type | Provider ID | Available |
+|------|------|-------------|-----------|
 | Server instances | web_pool | web_pool | false |
 | Kubernetes | web_pool_k8s | web_pool_k8s | true |
 | Serverless | serverless | serverless | false |
 | Scheduled Task | custom | `<uuid>` | true |
 
-**Preguntar al usuario qué tipo de scope quiere crear, mostrando TODOS los tipos activos.**
-El campo `available` no restringe la selección.
+**Ask the user which scope type to create, showing ALL active types.** `available` does not restrict the choice.
 
-#### Paso 3: Obtener capabilities disponibles
+#### Step 3: Available capabilities
 
-Las capabilities definen qué se puede configurar en el scope.
+Capabilities define what can be configured in the scope.
 
-**Para tipos nativos** (`web_pool_k8s`, `serverless`, `web_pool`):
+**For native types** (`web_pool_k8s`, `serverless`, `web_pool`): the API lists the scope capabilities an application can configure, but `needs CLI: listing the scope capabilities an application can configure` — no tool does it yet. Get the structure of each capability from an existing scope in the same account (`np_list {entity: "scope", filters: {application_id: "<other_app_id>"}}` → its `capabilities`, keyed by slug) and from `np_describe {entity: "scope", include_body_schema: true}`; the table below has the common slugs. Each capability has:
+- `slug`: identifier used as the key in the create (e.g. `auto_scaling`, `health_check`, `visibility`)
+- `name`: friendly name
+- `definition`: JSON schema of the value structure
 
-```bash
-# Obtener capabilities configurables para scopes
-np-api fetch-api "/capability?nrn=<app_nrn_encoded>&target=scope"
-```
+Common capabilities for Kubernetes:
 
-Retorna una lista de capabilities individuales. Cada una tiene:
-- `slug`: Identificador usado como key en el POST (ej: `auto_scaling`, `health_check`, `visibility`)
-- `name`: Nombre amigable
-- `definition`: JSON schema con la estructura del valor
+| Slug | Name | Description |
+|------|------|-------------|
+| `visibility` | Visibility | public/private (only at creation, cannot be changed) |
+| `listener_protocol` | Listener Protocol | Protocol: http/grpc |
+| `memory` | Memory | Memory in GB |
+| `kubernetes_processor` | Kubernetes Processor | CPU in millicores |
+| `auto_scaling` | Auto Scaling | HPA config (instances, CPU, memory) |
+| `health_check` | Health Check | Probe config |
+| `logs` | Logs | Log provider and throttling |
+| `metrics` | Metrics | Metrics providers |
+| `continuous_delivery` | Continuous Delivery | Automatic deploy from branches |
+| `scheduled_stop` | Scheduled Stop | Auto-stop after inactivity |
 
-Capabilities comunes para Kubernetes:
+**For `custom` types** (like Scheduled Task): the schema comes inline in `scope_type.parameters.schema` from step 2.
 
-| Slug | Nombre | Descripción |
-|------|--------|-------------|
-| `visibility` | Visibility | Visibilidad: public/private (solo al crear, no se puede cambiar) |
-| `listener_protocol` | Listener Protocol | Protocolo: http/grpc |
-| `memory` | Memory | Memoria en GB |
-| `kubernetes_processor` | Kubernetes Processor | CPU en millicores |
-| `auto_scaling` | Auto Scaling | Config de HPA (instancias, CPU, memoria) |
-| `health_check` | Health Check | Config de probes |
-| `logs` | Logs | Provider y throttling de logs |
-| `metrics` | Metrics | Providers de métricas |
-| `continuous_delivery` | Continuous Delivery | Deploy automático desde branches |
-| `scheduled_stop` | Scheduled Stop | Auto-stop después de inactividad |
+#### Step 4: Available dimensions
 
-**Para tipos `custom`** (como Scheduled Task):
-El schema viene inline en `scope_type.parameters.schema` del paso 2.
+`np_list {entity: "dimension", filters: {nrn: "<app_nrn>"}}` (use the application's full NRN)
 
-#### Paso 4: Descubrir dimensions disponibles
+Each dimension has `values` with the valid options. Example:
 
-```bash
-# Obtener dimensions configuradas (usar NRN completo de la aplicación)
-np-api fetch-api "/dimension?nrn=<app_nrn_encoded>"
-```
-
-Cada dimension tiene `values` con las opciones válidas. Ejemplo:
-
-| Dimension | Valores disponibles |
-|-----------|-------------------|
+| Dimension | Available values |
+|-----------|------------------|
 | Environment | development, staging, production |
 | Country | argentina, mexico, us |
 
-#### Paso 5: Consultar policies y approvals históricos
+#### Step 5: Policies and historical approvals
 
-**IMPORTANTE**: Antes de armar el cuestionario, consultar approvals históricos de la misma aplicación
-para descubrir qué policies aplican. Esto permite pre-configurar el scope para que cumpla TODAS
-las policies y evitar que caiga en `pending_approval` (que requiere aprobación manual).
+**IMPORTANT**: before building the questionnaire, read the application's historical approvals to discover which policies apply. This lets you preconfigure the scope to meet ALL the policies and avoid `pending_approval` (which needs manual approval).
 
-```bash
-# Buscar approvals previos para descubrir policies
-np-api fetch-api "/approval?nrn=<app_nrn_encoded>"
-```
+`np_list {entity: "approval", filters: {nrn: "<app_nrn>"}}`
 
-Si hay approvals previos, cada uno tiene `policy_context.policies[]` con las condiciones que la
-organización evalúa. Extraer:
+If there are previous approvals, each has `policy_context.policies[]` with the conditions the organization evaluates. Take:
 
-- `name`: nombre de la policy (ej: "[FinOps] Memory 2-4 GB")
-- `conditions`: reglas (ej: `{"memory_in_gb": {"gte": 2, "lte": 4}}`)
-- `evaluations[].result`: `met` o `not_met`
-- `passed`: boolean — si la policy pasó
-- `dimensions`: del approval — para saber a qué environment aplica cada policy
+- `name`: policy name (e.g. "[FinOps] Memory 2-4 GB")
+- `conditions`: rules (e.g. `{"memory_in_gb": {"gte": 2, "lte": 4}}`)
+- `evaluations[].result`: `met` or `not_met`
+- `passed`: boolean, whether the policy passed
+- `dimensions`: from the approval, to know which environment each policy applies to
 
-**Usar esta información para:**
+**Use this to:**
 
-1. **Pre-configurar capabilities**: Ajustar valores default para cumplir las policies
-   - Ej: Si una policy exige `memory_in_gb >= 2`, usar 2 GB como mínimo en lugar de 1 GB
-   - Ej: Si una policy exige `scheduled_stop.enabled = true`, habilitar scheduled_stop
-2. **Elegir scope_type correcto**: Si una policy exige un tipo específico (ej: `web_pool` para stress-test),
-   usarlo directamente — el campo `available` no bloquea la creación
+1. **Preconfigure capabilities**: adjust defaults to meet the policies
+   - E.g. if a policy requires `memory_in_gb >= 2`, use 2 GB minimum instead of 1 GB
+   - E.g. if a policy requires `scheduled_stop.enabled = true`, enable scheduled_stop
+2. **Pick the right scope_type**: if a policy requires a specific type (e.g. `web_pool` for stress-test), use it directly: `available` doesn't block creation
 
-**Método preferido: Dry-run de approval** (valida policies sin crear el scope):
+**Preferred method: approval dry-run** (validates policies without creating the scope):
 
-```bash
-# Validar scope contra policies sin crearlo
-action-api.sh exec-api --method POST --data '{
+`np_create {entity: "approval/dry-run", body: {...}}`. It is a validation, it creates nothing, but it is a create call: it needs this connection's token to allow it.
+
+```json
+{
   "nrn": "<app_nrn>",
   "action": "scope:create",
   "dimensions": {"environment": "stress-test", "country": "uruguay"},
@@ -189,281 +160,193 @@ action-api.sh exec-api --method POST --data '{
       "scheduled_stop": {"timer": "3600", "enabled": true}
     }
   }
-}' "/approval/dry-run"
+}
 ```
 
-La respuesta indica:
-- `action: "approve"` → todas las policies pasan, el scope se auto-aprobará
-- `action: "manual"` → alguna policy falló, requerirá aprobación manual
+The response says:
+- `action: "approve"` → all policies pass, the scope will be auto-approved
+- `action: "manual"` → some policy failed, manual approval will be required
 
-Cada policy evaluada incluye `name`, `conditions`, `evaluations[].result` (`met`/`not_met`) y `passed`.
-Las `conditions` usan dot notation: `scope.type`, `scope.capabilities.memory.memory_in_gb`, etc.
+Each evaluated policy includes `name`, `conditions`, `evaluations[].result` (`met`/`not_met`) and `passed`. `conditions` use dot notation: `scope.type`, `scope.capabilities.memory.memory_in_gb`, etc.
 
-**IMPORTANTE**: El campo `requested` usa la **misma estructura** que el body del POST `/scope`.
-Probar con dry-run antes de crear permite ajustar la configuración hasta que `action` sea `"approve"`.
+**IMPORTANT**: `requested` uses the **same structure** as the scope create body. Trying dry-run before creating lets you adjust the configuration until `action` is `"approve"`.
 
-Ver `@action POST /approval/dry-run` más abajo para la documentación completa del endpoint.
+See `@action Dry-run a scope against the policies` below for the full documentation.
 
-#### Paso 5b: (Opcional) Consultar scopes existentes como referencia
+#### Step 5b: (Optional) Existing scopes as reference
 
-```bash
-np-api fetch-api "/scope?application_id=<app_id>"
-```
+`np_list {entity: "scope", filters: {application_id: "<app_id>"}}`
 
-Sirve para:
-- Ver qué scopes ya existen (el nombre debe ser único)
-- Usar un scope existente como referencia de configuración
-- Ver la estructura real de capabilities (útil para entender el formato)
+Use it to:
+- See which scopes exist (the name must be unique)
+- Use an existing scope as a configuration reference
+- See the real capabilities structure (useful to understand the format)
 
-#### Paso 6: Armar cuestionario interactivo para el usuario
+#### Step 6: Build the questionnaire
 
-Basándose en los scope_types, capabilities y **policies descubiertas (paso 5)**, armar preguntas
-usando `AskUserQuestion`. Usar las policies para pre-seleccionar valores que cumplan los requisitos.
+Based on the scope_types, capabilities and the **policies discovered (step 5)**, build questions for the user. Use the policies to preselect values that meet the requirements.
 
-**Primera ronda de preguntas** (siempre):
-1. **Tipo de scope**: opciones disponibles del paso 2 (solo `available: true`).
-   Si una policy exige un tipo específico, indicarlo al usuario
-2. **Dimensions**: opciones del paso 4 (ej: environment=production, country=argentina)
-3. **Memoria**: basado en capability `memory` (opciones de GB).
-   **Respetar rangos de policies** (ej: si la policy exige 2-4 GB para production, el default debe ser 2 GB, no 1 GB)
+**First round of questions** (always):
+1. **Scope type**: options from step 2 (all active ones). If a policy requires a specific type, tell the user
+2. **Dimensions**: options from step 4 (e.g. environment=production, country=argentina)
+3. **Memory**: based on the `memory` capability (GB options). **Respect policy ranges** (e.g. if the policy requires 2-4 GB for production, the default must be 2 GB, not 1 GB)
 
-**Segunda ronda de preguntas** (depende del tipo elegido):
+**Second round** (depends on the chosen type):
 
-Para **Kubernetes** (web_pool_k8s):
-4. **Visibilidad**: public/private (capability `visibility`) — NOTA: solo se elige al crear, no se puede cambiar después
-5. **Protocolo**: http/grpc (capability `listener_protocol`)
-6. **Escalado**: fixed o auto (capability `auto_scaling`). Si auto → preguntar min/max replicas
-7. **Opciones avanzadas** (multiSelect): Health check personalizado, Continuous Delivery, Scheduled Stop
+For **Kubernetes** (web_pool_k8s):
+4. **Visibility**: public/private (`visibility` capability). NOTE: chosen only at creation, cannot be changed later
+5. **Protocol**: http/grpc (`listener_protocol` capability)
+6. **Scaling**: fixed or auto (`auto_scaling` capability). If auto → ask min/max replicas
+7. **Advanced options** (multi-select): custom health check, Continuous Delivery, Scheduled Stop
 
-Para **Scheduled Task** (custom):
-4. **Cron expression**: frecuencia de ejecución
+For **Scheduled Task** (custom):
+4. **Cron expression**: execution frequency
 5. **Concurrency policy**: Allow, Forbid, Replace
-6. **Retries**: número de reintentos (default 6)
-7. **History limit**: ejecuciones pasadas a retener (default 3)
-8. **Continuous Delivery**: habilitar o no
+6. **Retries**: number of retries (default 6)
+7. **History limit**: past executions to keep (default 3)
+8. **Continuous Delivery**: enable or not
 
-#### Paso 7: Confirmar con el usuario
+#### Step 7: Confirm with the user
 
-Mostrar un resumen amigable para el usuario. NO mostrar detalles técnicos (POST, JSON, endpoints).
-El usuario no necesita ver la request, solo entender qué se va a hacer.
+Show a friendly summary. Do NOT show technical details (tool, JSON). The user only needs to understand what will happen.
 
-Ejemplo de confirmación:
+Example:
 
-> Voy a crear el scope **Production** con estos datos:
+> I'll create the scope **Production** with:
 >
-> - **Tipo**: Kubernetes
+> - **Type**: Kubernetes
 > - **Environment**: production
 > - **Country**: argentina
-> - **Memoria**: 1 GB
-> - **Visibilidad**: Pública (Internet)
-> - **Protocolo**: HTTP
-> - **Escalado**: Fijo, 1 instancia
+> - **Memory**: 1 GB
+> - **Visibility**: Public (Internet)
+> - **Protocol**: HTTP
+> - **Scaling**: Fixed, 1 instance
 > - **Health check**: /health (HTTP)
 >
-> ¿Confirmas?
+> Confirm?
 
-Pedir confirmación explícita.
+Ask for explicit confirmation.
 
-#### Paso 8: Ejecutar
+#### Step 8: Execute
 
-```bash
-action-api.sh exec-api --method POST --data '<json>' "/scope"
-```
+`np_create {entity: "scope", body: {...}}`
 
-#### Paso 9: Verificar resultado post-creación
+#### Step 9: Verify after creation
 
-**IMPORTANTE**: Después de crear el scope, SIEMPRE verificar que no haya fallado.
-El scope se crea en status `pending` o `pending_approval` y puede pasar a `failed`.
+**IMPORTANT**: after creating the scope, ALWAYS verify it didn't fail. The scope is created in `pending` or `pending_approval` and can go to `failed`.
 
-```bash
-# 1. Esperar ~10 segundos y verificar status del scope
-np-api fetch-api "/scope/<scope_id>"
-```
+1. Wait ~10 seconds and check the scope status: `np_read {entity: "scope", id: "<scope_id>"}`
 
-Si el status es `failed`:
+If the status is `failed`:
 
-```bash
-# 2. Obtener el instance_id del scope (campo instance_id en la respuesta)
-#    y consultar las actions del service asociado
-np-api fetch-api "/service/<instance_id>/action?limit=10"
+2. Take the scope's `instance_id` and read the associated service's actions: `np_list {entity: "service/action", params: {serviceId: "<instance_id>"}, filters: {limit: 10}}`
+3. For each action with `status=failed`, get the messages: `np_list {entity: "service/action", params: {serviceId: "<instance_id>"}, filters: {id: "<action_id>", include_messages: true}}`
 
-# 3. Para cada action con status=failed, obtener los messages
-np-api fetch-api "/service/<instance_id>/action/<action_id>?include_messages=true"
-```
+**Common errors and how to fix them:**
 
-**Errores comunes y cómo resolverlos:**
-
-| Error en messages | Causa | Solución |
+| Error in messages | Cause | Solution |
 |---|---|---|
-| "Failed to deliver notification X to channel Y" + "You're not authorized" | La api_key del notification channel no tiene permisos | Verificar/regenerar la api_key del canal via `/notification/channel/<channel_id>` |
-| "Failed to deliver notification X to channel Y" (sin detalle de auth) | El agent no está corriendo o el canal no matchea | Verificar agent activo via `/controlplane/agent` y que el canal tenga `source: ["entity", "service"]` |
-| Timeout o sin messages | El agent recibió la notificación pero falló al ejecutar | Revisar logs del agent en el cluster |
-| Queda en `pending`/`creating` sin error | Entity hook `before` bloqueando | `GET /entity_hook?nrn=<scope_nrn>&entity_name=scope` — buscar `status: pending/failed` |
+| "Failed to deliver notification X to channel Y" + "You're not authorized" | The notification channel's api_key lacks permissions | Check/regenerate the channel's api_key (`np_read {entity: "notification/channel", id: "<channel_id>"}`) |
+| "Failed to deliver notification X to channel Y" (no auth detail) | The agent isn't running or the channel doesn't match | Check the agent is active (`np_list {entity: "controlplane/agent", filters: {...}}`) and that the channel has `source: ["entity", "service"]` |
+| Timeout or no messages | The agent got the notification but failed to run | Check the agent logs in the cluster (needs CLI: kubectl against the cluster; ask the user) |
+| Stays in `pending`/`creating` with no error | `before` entity hook blocking | Entity hooks for the scope NRN with `entity_name=scope`: look for `status: pending/failed`. `needs CLI: listing the entity hook instances of an NRN` — no tool does it yet: only `np_read {entity: "entity_hook", id}` if the id is known; otherwise the UI |
 
-**Flujo de diagnóstico completo:**
+**Full diagnostic flow:**
 
-```bash
-# Scope → instance_id → service actions → messages
-np-api fetch-api "/scope/<scope_id>"
-  # → instance_id
+Scope → `instance_id` → service actions → messages, as in steps 2-3. If the error mentions a notification channel: `np_read {entity: "notification/channel", id: "<channel_id>"}` (check source, filters, api_key, selector). Check the agent is active: `np_list {entity: "controlplane/agent", filters: {organization_id: "<org_id>", account_id: "<account_id>"}}` (look at `status`, `last_heartbeat`).
 
-np-api fetch-api "/service/<instance_id>/action?limit=10"
-  # → action id, status
+#### Step 9b: Handle approvals
 
-np-api fetch-api "/service/<instance_id>/action/<action_id>?include_messages=true"
-  # → error messages
-
-# Si el error menciona un notification channel:
-np-api fetch-api "/notification/channel/<channel_id>"
-  # → verificar source, filters, api_key, selector
-
-# Verificar que el agent esté activo:
-np-api fetch-api "/controlplane/agent?organization_id=<org_id>&account_id=<account_id>"
-  # → status, last_heartbeat
-```
-
-#### Paso 9b: Manejar approvals
-
-> **np-lake**: Verificar approvals pendientes:
+> **Lake**: pending approvals:
 > ```sql
 > SELECT id, status, execution_status, created_at
 > FROM approvals_approval_request FINAL
 > WHERE _deleted = 0 AND status = 'pending'
-> AND nrn LIKE '%application={app_id}%'
+> AND nrn LIKE {app_pattern:String}
 > ORDER BY created_at DESC LIMIT 10
 > ```
 
-Si el scope cae en `pending_approval` o cualquier estado de approval, consultar:
+If the scope falls into `pending_approval` or any approval state:
 
-```bash
-# 1. Buscar el approval asociado al scope
-np-api fetch-api "/approval?nrn=<scope_nrn_encoded>"
+1. Find the approval for the scope: `np_list {entity: "approval", filters: {nrn: "<scope_nrn>"}}`
+2. Approval detail (includes evaluated policies): `np_read {entity: "approval", id: "<approval_id>"}`
 
-# 2. Ver detalle del approval (incluye policies evaluadas)
-np-api fetch-api "/approval/<approval_id>"
-```
+**Interpret the approval state:**
 
-**Interpretar el estado del approval:**
+| `status` | `execution_status` | Meaning | What to do |
+|----------|-------------------|---------|------------|
+| `pending` | `pending` | Waiting for human approval | Tell where to approve; mention expiry if there is `time_to_reply` |
+| `approved` | `pending` | Approved, not executed | Start it: `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
+| `approved` | `executing` | Running | Wait. If it stays `executing`, the question is whether it can be executed again (`needs CLI: asking whether an approval can be executed` — no tool does it yet: read `execution_status` and its age from the approval instead): `can_execute: true` means whatever was running it died (over 60 s): retry with `np_create {entity: "approval/execute", id: "<approval_id>"}` or cancel with `np_create {entity: "approval/cancel", id: "<approval_id>"}`, after confirming with the user; `false` + `Approval is already executed` means it is still running |
+| `approved` | `success` | Done | Continue flow |
+| `approved` | `failed` | Execution failed | Diagnose; it is retried with `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
+| `approved` | `expired` | Execution window expired | Tell the user, may need to recreate |
+| `auto_approved` | `pending` | Auto-approved, not executed (checklist mode with `execution.on_approval: wait`) | Start it: `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
+| `auto_approved` | `executing` / `success` | Auto-approved and already started (policy mode, or checklist mode with `execution.on_approval: execute`) | Continue flow (`executing` for over 60 s: like the `approved` row) |
+| `auto_approved` | `failed` | Auto-approved, execution failed | Diagnose; it is retried with `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
+| `auto_denied` | - | Policies rejected automatically | Show failed policies, suggest fixes |
+| `denied` | - | Rejected manually | Tell the user |
+| `cancelled` | - | Cancelled | Tell the user |
+| `expired` | - | Expired with no reply | Tell the user, recreate if needed |
 
-| `status` | `execution_status` | Significado | Qué hacer |
-|----------|-------------------|-------------|-----------|
-| `pending` | `pending` | Esperando aprobación humana | Informar dónde aprobar, mencionar expiración si hay `time_to_reply` |
-| `approved` | `pending` | Aprobado, sin ejecutar | Ofrecer `POST /approval/{id}/execute` |
-| `approved` | `executing` | Ejecutándose | Esperar. Si sigue `executing`, `GET /approval/{id}/can_execute`: con `can_execute: true`, lo que lo ejecutaba se cayó (lleva más de 60 s): reintentar con `POST /approval/{id}/execute` o cancelar con `POST /approval/{id}/cancel`; con `false` + `Approval is already executed`, sigue en curso |
-| `approved` | `success` | Completado | Continuar flujo |
-| `approved` | `failed` | Ejecución falló | Diagnosticar; se reintenta con `POST /approval/{id}/execute` |
-| `approved` | `expired` | Ventana de ejecución expiró | Informar, puede necesitar recrear |
-| `auto_approved` | `pending` | Aprobado automáticamente, sin ejecutar (modo checklist con `execution.on_approval: wait`) | Ofrecer `POST /approval/{id}/execute` |
-| `auto_approved` | `executing` / `success` | Aprobado automáticamente y ya arrancó (modo policy, o modo checklist con `execution.on_approval: execute`) | Continuar flujo (con `executing` de más de 60 s, como la fila de `approved`) |
-| `auto_approved` | `failed` | Aprobado automáticamente, la ejecución falló | Diagnosticar; se reintenta con `POST /approval/{id}/execute` |
-| `auto_denied` | - | Policies rechazaron automáticamente | Mostrar policies que fallaron, sugerir fixes |
-| `denied` | - | Rechazado manualmente | Informar |
-| `cancelled` | - | Cancelado | Informar |
-| `expired` | - | Expiró sin respuesta | Informar, recrear si necesario |
+Analyze `policy_context.policies[]` to find which policies failed (`passed: false`) and which conditions were not met (`evaluations[].result: "not_met"`). Conditions use MongoDB operators: `$gte`, `$lte`, `$eq`, `$or`, `$nor`, `$and`.
 
-Analizar `policy_context.policies[]` para identificar qué policies fallaron (`passed: false`)
-y qué condiciones no se cumplieron (`evaluations[].result: "not_met"`).
-Las conditions usan operadores MongoDB: `$gte`, `$lte`, `$eq`, `$or`, `$nor`, `$and`.
+In checklist mode (`mode: "checklist"`, no `policy_context`), whether the scope starts by itself on approval is in the run: `np_list {entity: "approval/checklist", params: {id: "<approval_id>"}}` → `execution.on_approval` (`execute` starts by itself; `wait` waits for `np_create {entity: "approval/execute", id: "<approval_id>"}`). The spec's `definition.execution_trigger` decides it; the migration from policies seeds `any_approval` on `scope:create` and `scope:write`, so a migrated `scope:create` or `scope:write` starts on any approval. See `np_skill_read {name: "np-checklist"}`.
 
-En modo checklist (`mode: "checklist"`, sin `policy_context`), si el scope arranca solo al
-aprobarse lo dice el run: `GET /approval/{id}/checklist` → `execution.on_approval` (`execute`
-arranca solo; `wait` espera `POST /approval/{id}/execute`). Lo decide el
-`definition.execution_trigger` de la spec; la migración desde policies siembra `any_approval` en
-`scope:create` y `scope:write`, así que un `scope:create` o `scope:write` migrado arranca con
-cualquier aprobación. → Ver /np-checklist
+**Options by state:**
 
-**Opciones según el estado:**
+1. **`auto_denied` or `denied`**: fix and recreate with values that meet the policies, or escalate to an administrator
+2. **`pending`**: tell the user to request approval through the right channel (Slack, nullplatform UI). In checklist mode, the run's items or the manual review. With permission, approve with `np_create {entity: "approval/approve", id: "<approval_id>", body: {}}` (check the body with `np_describe`; confirm first). Starting it (`np_create {entity: "approval/execute", id: "<approval_id>"}`) does **not** approve: on a `pending` approval it answers `400 CANNOT_EXECUTE` (`The approval request cannot be executed`; the reason, `Approval is not approved`, is the `message` of the can-execute check: `needs CLI: asking whether an approval can be executed`, no tool does it yet)
+3. **`approved` + `execution_status: pending`**: the scope was approved but must be started: `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user
+4. **`expired`**: recreate the scope if the approval window expired
 
-1. **`auto_denied` o `denied`**: Corregir y recrear con valores que cumplan las policies,
-   o escalar a un administrador
-2. **`pending`**: Indicar que debe solicitar aprobación por el canal correspondiente
-   (Slack, UI de Nullplatform; en modo checklist, los items del run o la review manual).
-   `POST /approval/{id}/execute` **no aprueba**: sobre un `pending` responde `400 CANNOT_EXECUTE`:
-   el cuerpo dice `The approval request cannot be executed`; el motivo lo da
-   `GET /approval/{id}/can_execute` → `message` (`Approval is not approved`).
+#### Step 9c: If it stays in `pending`/`creating`: check entity hooks
 
-3. **`approved` + `execution_status: pending`**: Ejecutar el approval:
+If the scope stays in `pending` or `creating` for more than ~30 seconds and there is NO pending approval, a **`before` entity hook** may be blocking the operation.
 
-```bash
-action-api.sh exec-api --method POST --data '{}' "/approval/<approval_id>/execute"
-```
+Hooks for the scope NRN with `entity_name=scope`: `needs CLI: listing the entity hook instances of an NRN` — no tool does it yet. Use `np_read {entity: "entity_hook", id}` when the id is known, else the UI. Look at those with `status: "pending"` or `"failed"` (`id`, `status`, `entity_action`, `messages`).
 
-4. **`expired`**: Recrear el scope si la ventana de aprobación expiró
+If hooks are blocking:
+- **`status: pending`**: the hook waits for an external service. Tell the user and wait.
+- **`status: failed`**: the hook rejected the operation. Show `messages[]` to the user. Contact the platform team.
+- **`status: recoverable_failure`**: recoverable failure; the system may retry automatically.
 
-#### Paso 9c: Si queda en `pending`/`creating` — Verificar entity hooks
+**NOTE**: approvals take precedence over hooks: they are evaluated first. If there is an approval AND hooks, the approval resolves first and then the hooks run.
 
-Si el scope queda en `pending` o `creating` por más de ~30 segundos y NO hay approval
-pendiente, puede haber un **entity hook `before`** bloqueando la operación.
+#### Step 10: Pre-deployment checklist
 
-```bash
-# Verificar si hay hooks pendientes o fallidos para este scope
-np-api fetch-api "/entity_hook?nrn=<scope_nrn_encoded>&entity_name=scope"
-```
+Creating the scope leaves `asset_name: null`. A deployment needs the scope to have an `asset_name` **matching the `name` of some asset of the release being deployed**. Without it, creating the deployment fails with a misleading message (`"The scope and the release belongs to different applications"`, even if the scope and release `application_id` match).
 
-Filtrar resultados por `status: "pending"` o `status: "failed"`:
+**Recommended pattern:**
 
-```bash
-np-api fetch-api "/entity_hook?nrn=<scope_nrn_encoded>&entity_name=scope" | jq '[.results[] | select(.status == "pending" or .status == "failed") | {id, status, entity_action, messages}]'
-```
+1. Get the assets of the build to deploy: `np_list {entity: "asset", filters: {build_id: "<build_id>"}}`. Each asset's `name` is a valid `asset_name` (e.g. `"main"`, `"docker-image-asset"`, or another name defined by the organization's build system).
+2. Set it on the scope: `np_patch {entity: "scope", id: "<scope_id>", body: {"asset_name": "<asset_name>"}}`
+3. Verify: `np_read {entity: "scope", id: "<scope_id>"}` and check `asset_name`.
 
-Si hay hooks bloqueando:
-- **`status: pending`**: El hook está esperando respuesta de un servicio externo. Informar al usuario y esperar.
-- **`status: failed`**: El hook rechazó la operación. Mostrar `messages[]` al usuario. Contactar al platform team.
-- **`status: recoverable_failure`**: Fallo recuperable — el sistema puede reintentar automáticamente.
+> **Why it isn't set in the create:** the scope is created before choosing the build to deploy, so `asset_name` is not part of the scope create. The deploy flow in `deployments.md` step 5 repeats this requirement.
 
-**NOTA**: Los approvals tienen precedencia sobre hooks — se evalúan primero. Si hay approval
-Y hooks, el approval se resuelve primero y luego se ejecutan los hooks.
+### Required fields (create scope)
 
-#### Paso 10: Checklist pre-deployment
+- `application_id` (number): application id
+- `name` (string): scope name (unique in the application)
+- `type` (string): the `type` value of the chosen scope_type (e.g. `"web_pool_k8s"`, `"custom"`, `"serverless"`)
+- `provider` (string): **IMPORTANT**: for native types (`web_pool_k8s`, `web_pool`, `serverless`), the scope_type's `provider_id` returns a simplified value (e.g. `"web_pool_k8s"`) that is **NOT valid** for the create. The right value for Kubernetes is `"AWS:WEB_POOL:EKS"`. To get the real provider, look at existing scopes in the same account: `np_list {entity: "scope", filters: {application_id: "<other_app_id>"}}`. For `custom` types, the scope_type's `provider_id` (UUID) is valid as is
+- `dimensions` (object): must match the dimension values from step 4
+- `requested_spec` (object): infrastructure spec
+  - `cpu_profile` (string): CPU profile (e.g. `"standard"`)
+  - `memory_in_gb` (number): memory in GB (e.g. `1`)
+  - `local_storage_in_gb` (number): local storage in GB (e.g. `8`)
+- `capabilities` (object): keys are **capability slugs** (not flat fields). Each capability has its own structure per its schema
 
-El `POST /scope` crea el scope con `asset_name: null`. El deployment requiere que el scope tenga un `asset_name` seteado **que coincida con el `name` de algún asset del release que se va a desplegar**. Sin esto, el `POST /deployment` falla con un mensaje engañoso (`"The scope and the release belongs to different applications"`, aunque el `application_id` del scope y del release coincidan).
+### Field mapping: scope_type → create body
 
-**Patrón recomendado:**
-
-1. Consultar los assets del build que se va a desplegar:
-
-   ```bash
-   np-api fetch-api "/asset?build_id=<build_id>"
-   ```
-
-   El campo `name` de cada asset es el valor válido para `asset_name` (ej: `"main"`, `"docker-image-asset"`, u otro nombre definido por el build system de la organización).
-
-2. Setearlo en el scope:
-
-   ```bash
-   action-api.sh exec-api --method PATCH --data '{"asset_name":"<name_del_asset>"}' "/scope/<scope_id>"
-   ```
-
-3. Verificar:
-
-   ```bash
-   np-api fetch-api "/scope/<scope_id>" | jq .asset_name
-   ```
-
-> **Por qué no se setea en el POST:** el scope se crea antes de elegir el build a desplegar, por eso `asset_name` no es parte del `POST /scope`. El flujo de deploy en `deployments.md` Paso 5 reitera este requisito.
-
-### Campos requeridos (POST /scope)
-
-- `application_id` (number): ID de la aplicación
-- `name` (string): Nombre del scope (debe ser único en la aplicación)
-- `type` (string): Valor del campo `type` del scope_type elegido (ej: `"web_pool_k8s"`, `"custom"`, `"serverless"`)
-- `provider` (string): **IMPORTANTE**: Para tipos nativos (`web_pool_k8s`, `web_pool`, `serverless`), el campo `provider_id` del scope_type devuelve un valor simplificado (ej: `"web_pool_k8s"`) que **NO es válido** para el POST. El valor correcto para Kubernetes es `"AWS:WEB_POOL:EKS"`. Para obtener el provider real, consultar scopes existentes en el mismo account vía `/scope?application_id=<otra_app_id>`. Para tipos `custom`, el `provider_id` del scope_type (UUID) sí es válido directamente
-- `dimensions` (object): Debe coincidir con los dimension values del paso 4
-- `requested_spec` (object): Especificación de infraestructura
-  - `cpu_profile` (string): Perfil de CPU (ej: `"standard"`)
-  - `memory_in_gb` (number): Memoria en GB (ej: `1`)
-  - `local_storage_in_gb` (number): Storage local en GB (ej: `8`)
-- `capabilities` (object): Las keys son **slugs de capabilities** (no campos planos). Cada capability tiene su propia estructura según su schema
-
-### Mapping de campos: scope_type → POST body
-
-| Campo POST | Fuente |
+| Body field | Source |
 |------------|--------|
-| `type` | `scope_type.type` (ej: `web_pool_k8s`) |
-| `provider` | Para tipos nativos: **NO usar** `scope_type.provider_id` directamente (ej: `web_pool_k8s` da error 400). Consultar scopes existentes para obtener el valor real (ej: `AWS:WEB_POOL:EKS`). Para tipos `custom`: usar `scope_type.provider_id` (UUID) |
-| `capabilities.*` | Keys = capability `slug`, valores según `definition` de cada capability |
+| `type` | `scope_type.type` (e.g. `web_pool_k8s`) |
+| `provider` | Native types: **do NOT use** `scope_type.provider_id` directly (e.g. `web_pool_k8s` gives 400). Read existing scopes for the real value (e.g. `AWS:WEB_POOL:EKS`). `custom` types: use `scope_type.provider_id` (UUID) |
+| `capabilities.*` | Keys = capability `slug`, values per each capability's `definition` |
 
-### Body ejemplo: Kubernetes (web_pool_k8s)
+### Example body: Kubernetes (web_pool_k8s)
 
 ```json
 {
@@ -507,7 +390,7 @@ El `POST /scope` crea el scope con `asset_name: null`. El deployment requiere qu
 }
 ```
 
-### Body ejemplo: Scheduled Task (custom)
+### Example body: Scheduled Task (custom)
 
 ```json
 {
@@ -533,90 +416,82 @@ El `POST /scope` crea el scope con `asset_name: null`. El deployment requiere qu
 }
 ```
 
-> **NOTA**: El body de Scheduled Task usa capabilities planas (no por slug) porque es tipo `custom`
-> con provider UUID. La estructura de capabilities depende del `parameters.schema` del scope_type.
+> **NOTE**: the Scheduled Task body uses flat capabilities (not by slug) because it is `custom` with a provider UUID. The capabilities structure depends on the scope_type's `parameters.schema`.
 
-### Body para scope tipo `custom` — patrón general
+### Body for a `custom` scope type: general pattern
 
-Los scope types `custom` son el mecanismo genérico que Nullplatform ofrece para que cada organización defina sus propios tipos (p. ej., contenedores especializados, batch jobs, static sites). El ejemplo anterior muestra un caso (Scheduled Task); para cualquier otro tipo custom, el body se arma siguiendo este patrón:
+`custom` scope types are the generic mechanism nullplatform offers for each organization to define its own types (e.g. specialized containers, batch jobs, static sites). The example above shows one case (Scheduled Task); for any other custom type, build the body with this pattern:
 
-| Campo | Valor |
+| Field | Value |
 | --- | --- |
 | `type` | Literal `"custom"` |
-| `provider` | UUID del scope_type (campo `provider_id` obtenido en Paso 2). **No** se mapea a un string fijo como ocurre con los tipos nativos |
-| `dimensions` | Igual que cualquier scope |
-| `requested_spec` | Igual que cualquier scope (`cpu_profile`, `memory_in_gb`, `local_storage_in_gb`) |
-| `capabilities` | Objeto cuyas **keys y estructura vienen del `parameters.schema` del scope_type** |
+| `provider` | UUID of the scope_type (the `provider_id` from step 2). **Not** mapped to a fixed string as with native types |
+| `dimensions` | Same as any scope |
+| `requested_spec` | Same as any scope (`cpu_profile`, `memory_in_gb`, `local_storage_in_gb`) |
+| `capabilities` | Object whose **keys and structure come from the scope_type's `parameters.schema`** |
 
-#### Cómo leer el `parameters.schema` del scope_type
+#### How to read the scope_type's `parameters.schema`
 
-El schema está en la respuesta del Paso 2 (`/scope_type?...&include=capabilities,wildcard,available`), dentro de `parameters.schema.properties`. Cada property define un campo del `capabilities`:
+The schema is in the step 2 response (`scope_type` list with `include: "capabilities,wildcard,available"`), inside `parameters.schema.properties`. Each property defines a field of `capabilities`:
 
-- `required: [...]`: campos obligatorios en `capabilities`.
-- `properties.<campo>.type`: tipo del valor (string, integer, boolean, object, array).
-- `properties.<campo>.default`: si tiene default, se puede omitir (se usará el default).
-- `properties.<campo>.enum` / `oneOf[].const` / `anyOf[].const`: los valores válidos.
-- `properties.<campo>.properties`: estructura anidada (para objetos).
-- `properties.<campo>.description` / `title`: texto útil para presentar opciones al usuario.
+- `required: [...]`: mandatory fields in `capabilities`.
+- `properties.<field>.type`: value type (string, integer, boolean, object, array).
+- `properties.<field>.default`: if it has a default, it can be omitted (the default is used).
+- `properties.<field>.enum` / `oneOf[].const` / `anyOf[].const`: the valid values.
+- `properties.<field>.properties`: nested structure (for objects).
+- `properties.<field>.description` / `title`: useful text to present options to the user.
 
-Con estos elementos, se construye `capabilities.<campo>` respetando tipo, obligatoriedad y valores válidos. Los campos con default pueden omitirse sin riesgo.
+With these, build `capabilities.<field>` respecting type, required-ness and valid values. Fields with a default can be omitted safely.
 
-### Consultas previas (via /np-api)
+### Prior reads
 
-- Obtener aplicación: `np-api fetch-api "/application/<app_id>"`
-- Listar tipos de scope: `np-api fetch-api "/scope_type?nrn=<app_nrn_encoded>&status=active&include=capabilities,wildcard,available"` → filtrar por `available: true`
-- Capabilities disponibles: `np-api fetch-api "/capability?nrn=<app_nrn_encoded>&target=scope"` → cada capability tiene `slug` y `definition`
-- Dimensions disponibles: `np-api fetch-api "/dimension?nrn=<app_nrn_encoded>"`
-- Scopes existentes: `np-api fetch-api "/scope?application_id=<app_id>"`
+- Application: `np_read {entity: "application", id}`
+- Scope types: `np_list {entity: "scope_type", filters: {nrn: "<app_nrn>", status: "active", include: "capabilities,wildcard,available"}}`
+- Capabilities: `needs CLI: listing the scope capabilities an application can configure` — no tool does it yet; see step 3
+- Dimensions: `np_list {entity: "dimension", filters: {nrn: "<app_nrn>"}}`
+- Existing scopes: `np_list {entity: "scope", filters: {application_id}}`
 
-### Respuesta
+### Response
 
-- `id`: ID del scope creado
+- `id`: created scope id
 - `status`: `pending` → `pending_approval` → `creating` → `active`
-- `name`: Nombre del scope
-- `slug`: Identificador URL-friendly generado
-- `application_id`: ID de la aplicación
-- `type`: Tipo del scope (ej: `web_pool_k8s`)
-- `provider`: Provider del scope (ej: `AWS:WEB_POOL:EKS`)
-- `domain`: Dominio asignado (ej: `app-name-production.org-account.nullapps.io`)
-- `nrn`: NRN completo del scope
-- `capabilities`: Capabilities con estructura por slugs
-- `dimensions`: Dimensions tal como se enviaron
+- `name`: scope name
+- `slug`: generated URL-friendly identifier
+- `application_id`: application id
+- `type`: scope type (e.g. `web_pool_k8s`)
+- `provider`: scope provider (e.g. `AWS:WEB_POOL:EKS`)
+- `domain`: assigned domain (e.g. `app-name-production.org-account.nullapps.io`)
+- `nrn`: full scope NRN
+- `capabilities`: capabilities structured by slug
+- `dimensions`: dimensions as sent
 
-### Verificar resultado
+### Verify
 
-```bash
-# Verificar estado del scope creado
-np-api fetch-api "/scope/<scope_id>"
+- Scope state: `np_read {entity: "scope", id: "<scope_id>"}`
+- Notifications generated (if it failed): `np_list {entity: "notification", filters: {nrn: "organization=<org_id>:account=<acc_id>", source: "entity"}}`
 
-# Ver notificaciones generadas (si falló)
-np-api fetch-api "/notification?nrn=organization%3D<org_id>:account%3D<acc_id>&source=entity"
-```
+### Notes
 
-### Notas
+- The scope is created in `pending`, may go to `pending_approval` if there are policies, then `creating` and finally `active`
+- If it ends `failed`: check that the notification channels have `entity` in the source field
+- Dimensions must match the dimension values configured in the organization
+- The scope name must be unique within the application
+- Creating a scope generates an `entity` notification processed by the agent through notification channels
+- **`type` comes from `scope_type.type`**: `web_pool_k8s`, `custom`, `serverless`, `web_pool`
+- **`provider` comes from `scope_type.provider_id`**: a fixed string or a UUID (with the native-type caveat above)
+- **`requested_spec` is required** (cpu_profile, memory_in_gb, local_storage_in_gb)
+- **Native types**: capabilities use slugs as keys (`visibility`, `auto_scaling`, `health_check`, etc.)
+- **`custom` type**: capabilities follow the scope_type's `parameters.schema`
+- `visibility.reachability` can only be chosen at creation, **it cannot be changed afterwards**
+- Scope types vary between organizations/accounts. **Never assume specific types exist**; always discover through `scope_type`
+- **Policies**: the organization may have policies that validate the scope (e.g. "production must be K8s", "production must have 2-4GB RAM"). Conflicts leave the scope in `pending_approval`. **Always read `approval` in step 5 to discover policies and meet them**
+- **`asset_name`**: the scope is created without `asset_name` (`null`). It must be set before the first deployment. See `deployments.md` step 5. Typical values: `docker-image-asset` (K8s, EC2), `lambda-asset` (serverless)
 
-- El scope se crea en status `pending`, puede pasar a `pending_approval` si hay policies, luego `creating` y finalmente `active`
-- Si queda en `failed`: verificar que los notification channels tienen `entity` en el campo source
-- Las dimensions deben coincidir con los dimension values configurados en la organización
-- El nombre del scope debe ser único dentro de la aplicación
-- Crear un scope genera una notificación de tipo `entity` que es procesada por el agent via notification channels
-- **El campo `type` viene del `scope_type.type`** — puede ser `web_pool_k8s`, `custom`, `serverless`, `web_pool`
-- **El campo `provider` viene del `scope_type.provider_id`** — puede ser un string fijo o un UUID
-- **El campo `requested_spec` es requerido** (cpu_profile, memory_in_gb, local_storage_in_gb)
-- **Para tipos nativos**: capabilities usan slugs como keys (`visibility`, `auto_scaling`, `health_check`, etc.)
-- **Para tipo `custom`**: capabilities siguen el schema del `parameters.schema` del scope_type
-- El campo `visibility.reachability` solo se puede elegir al crear, **no se puede cambiar después**
-- Los tipos de scope varían entre organizaciones/accounts. **Nunca asumir que existen tipos específicos**; siempre descubrir via `/scope_type`
-- **Policies**: La organización puede tener policies que validen el scope (ej: "producción debe ser K8s", "producción debe tener 2-4GB RAM"). Si hay conflictos, el scope queda en `pending_approval`. **Siempre consultar `/approval` en el Paso 5 para descubrir policies y cumplirlas**
-- **`asset_name`**: El scope se crea sin `asset_name` (es `null`). Es necesario setearlo antes del primer deployment. Ver `deployments.md` Paso 5. Valores tipicos: `docker-image-asset` (K8s, EC2), `lambda-asset` (serverless)
+### Example policies (reference)
 
-### Policies de ejemplo (referencia)
+**IMPORTANT**: policies vary per organization. ALWAYS read `approval` with the application NRN to discover current policies before creating scopes. This table is only a reference of previously discovered policies.
 
-**IMPORTANTE**: Las policies varían por organización. SIEMPRE consultar `/approval` con el NRN
-de la aplicación para descubrir las policies actuales antes de crear scopes. Esta tabla es solo
-una referencia de policies descubiertas previamente.
-
-| Environment | Policy | Condición |
+| Environment | Policy | Condition |
 |-------------|--------|-----------|
 | stress-test | [SRE] Should be EC2 | `scope_type = web_pool` |
 | stress-test | [FinOps] Memory 1-2 GB | `memory_in_gb >= 1 AND <= 2` |
@@ -624,34 +499,27 @@ una referencia de policies descubiertas previamente.
 | production | [SRE] Should only be K8S | `scope_type = web_pool_k8s` |
 | production | [FinOps] Memory 2-4 GB | `memory_in_gb >= 2 AND <= 4` |
 
-**NOTA sobre `available: false`**: El campo `available` en scope_type es solo informativo y
-NO bloquea la creación. Un scope_type con `available: false` se puede usar normalmente.
-La UI de Nullplatform muestra todos los tipos activos sin filtrar por `available`.
+**NOTE on `available: false`**: `available` on scope_type is informational only and does NOT block creation. A scope_type with `available: false` can be used normally. The nullplatform UI shows all active types without filtering by `available`.
 
-### Anti-patrones de policies
+### Policy anti-patterns
 
-| Mal | Por qué | Bien |
-|-----|---------|------|
-| Crear scopes sin consultar policies | Cae en `pending_approval`, requiere aprobación manual | Usar `POST /approval/dry-run` para validar antes de crear (Paso 5) |
-| Asumir valores de memoria arbitrarios (ej: 1 GB) | Puede violar policies de FinOps que exigen rangos específicos | Revisar policies para conocer los rangos válidos por environment |
-| No habilitar `scheduled_stop` en stress-test | Policy de FinOps puede exigirlo | Consultar policies y habilitar `scheduled_stop` si es requerido |
+| Bad | Why | Good |
+|-----|-----|------|
+| Create scopes without reading policies | Falls into `pending_approval`, needs manual approval | Use the `approval/dry-run` to validate before creating (step 5) |
+| Assume arbitrary memory values (e.g. 1 GB) | May violate FinOps policies that require specific ranges | Review policies to know the valid ranges per environment |
+| Not enabling `scheduled_stop` in stress-test | A FinOps policy may require it | Read policies and enable `scheduled_stop` if required |
 
 ---
 
-## @action POST /approval/dry-run
+## @action Dry-run a scope against the policies
 
-Valida una configuración de scope contra las policies de la organización **sin crear** el scope.
-Permite verificar si la configuración cumple todas las policies antes de ejecutar el POST `/scope`.
+Validates a scope configuration against the organization's policies **without creating** the scope. It lets you check that the configuration meets every policy before creating the scope.
 
-Este es el mismo endpoint que usa el frontend de Nullplatform para mostrar feedback de policies
-en tiempo real mientras el usuario llena el formulario de creación de scope (via BFF proxy en
-`/bff/v1/approval/dry-run`).
+This is the same endpoint the nullplatform frontend uses to show real-time policy feedback while the user fills in the scope creation form (through its BFF proxy).
 
 ### Request
 
-```bash
-action-api.sh exec-api --method POST --data '<json>' "/approval/dry-run"
-```
+`np_create {entity: "approval/dry-run", body: {...}}` (creates nothing; needs this connection's token to allow it because it is a create call)
 
 ### Body
 
@@ -684,16 +552,16 @@ action-api.sh exec-api --method POST --data '<json>' "/approval/dry-run"
 }
 ```
 
-### Campos del body
+### Body fields
 
-- `nrn` (required): NRN de la aplicación
-- `action` (required): `"scope:create"` para validar creación de scopes
-- `dimensions` (required): Dimensions del scope (environment, country)
-- `requested` (required): El scope completo que se crearía — **misma estructura que el body de POST `/scope`**
-  - `type`: Tipo de scope (`web_pool`, `web_pool_k8s`, `serverless`, `custom`)
-  - `capabilities`: Capabilities del scope (memory, scheduled_stop, visibility, etc.)
+- `nrn` (required): application NRN
+- `action` (required): `"scope:create"` to validate scope creation
+- `dimensions` (required): scope dimensions (environment, country)
+- `requested` (required): the full scope that would be created, with the **same structure as the scope create body**
+  - `type`: scope type (`web_pool`, `web_pool_k8s`, `serverless`, `custom`)
+  - `capabilities`: scope capabilities (memory, scheduled_stop, visibility, etc.)
 
-### Respuesta
+### Response
 
 ```json
 {
@@ -723,34 +591,33 @@ action-api.sh exec-api --method POST --data '<json>' "/approval/dry-run"
 }
 ```
 
-### Campos clave de la respuesta
+### Key response fields
 
-- `action`: **`"approve"`** = todas las policies pasan, el scope se auto-aprobará | **`"manual"`** = alguna policy falló, requerirá aprobación manual
-- `policies[]`: Array con cada policy evaluada
-  - `name`: Nombre descriptivo (ej: "[SRE] Stress-test Scopes Should be EC2")
-  - `conditions`: Condiciones evaluadas — usan **dot notation** (ej: `scope.type`, `scope.capabilities.memory.memory_in_gb`)
-  - `evaluations[]`: Resultado por criterio — `result`: `"met"` | `"not_met"`
-  - `passed`: boolean — si la policy pasó
-  - `selected`: boolean — si la policy aplica al contexto (basado en dimensions)
-- `approvalAction`: La approval action configurada, incluyendo `onPolicySuccess` y `onPolicyFail`
+- `action`: **`"approve"`** = all policies pass, the scope will be auto-approved | **`"manual"`** = some policy failed, manual approval will be required
+- `policies[]`: each evaluated policy
+  - `name`: descriptive name (e.g. "[SRE] Stress-test Scopes Should be EC2")
+  - `conditions`: evaluated conditions, in **dot notation** (e.g. `scope.type`, `scope.capabilities.memory.memory_in_gb`)
+  - `evaluations[]`: result per criterion, `result`: `"met"` | `"not_met"`
+  - `passed`: boolean, whether the policy passed
+  - `selected`: boolean, whether the policy applies to the context (based on dimensions)
+- `approvalAction`: the configured approval action, including `onPolicySuccess` and `onPolicyFail`
 
-### Comportamiento en el frontend
+### Frontend behavior
 
-El frontend llama este endpoint **en cada cambio de campo** del formulario de creación de scope (debounced).
-Según la respuesta:
+The frontend calls this endpoint **on every field change** of the scope creation form (debounced). By response:
 
-- **`action: "approve"`**: Muestra checkmark verde: "This scope complies with your organization's policies and can be created right away."
-- **`action: "manual"`**: Muestra X rojo: "This scope has conflicts with your organization's policies and your changes will require manual review." + botón "See conflicts"
-  - "See conflicts" abre un modal con cada policy (pass/fail) y opción "See policy" que muestra el JSON
-  - El modal ofrece "Close" o "Create anyway" (crea el scope sabiendo que caerá en `pending_approval`)
+- **`action: "approve"`**: green check: "This scope complies with your organization's policies and can be created right away."
+- **`action: "manual"`**: red X: "This scope has conflicts with your organization's policies and your changes will require manual review." + "See conflicts" button
+  - "See conflicts" opens a modal with each policy (pass/fail) and a "See policy" option showing the JSON
+  - The modal offers "Close" or "Create anyway" (creates the scope knowing it will land in `pending_approval`)
 
-### Mapping UI → API (formulario de creación de scope)
+### Mapping UI → API (scope creation form)
 
-| Campo UI | Campo API (`requested`) |
-|----------|------------------------|
-| Environment (dropdown) | `dimensions.environment` (lowercase, ej: `"stress-test"`) |
-| Country (dropdown) | `dimensions.country` (lowercase, ej: `"uruguay"`) |
-| Name (texto) | `name` (auto-generado: "{Environment} {Country}") |
+| UI field | API field (`requested`) |
+|----------|-------------------------|
+| Environment (dropdown) | `dimensions.environment` (lowercase, e.g. `"stress-test"`) |
+| Country (dropdown) | `dimensions.country` (lowercase, e.g. `"uruguay"`) |
+| Name (text) | `name` (auto-generated: "{Environment} {Country}") |
 | Target: Server instances | `type: "web_pool"` |
 | Target: Kubernetes | `type: "web_pool_k8s"` |
 | Target: Serverless | `type: "serverless"` |
@@ -762,68 +629,61 @@ Según la respuesta:
 | Health Check: Path | `capabilities.health_check.path` |
 | Continuous Deployment | `capabilities.continuous_delivery.enabled` |
 
-### Notas
+### Notes
 
-- **Usar siempre antes de crear un scope** para evitar `pending_approval`
-- El campo `requested` acepta la misma estructura que POST `/scope` — se puede iterar ajustando capabilities hasta que `action` sea `"approve"`
-- Las conditions con `$gte`/`$lte` indican rangos (ej: `{"$gte": 1, "$lte": 2}` = entre 1 y 2 GB)
-- Si no hay approval actions configuradas para el environment, el dry-run puede retornar un error — esto indica que no hay policies y el scope se creará sin validación
+- **Always use it before creating a scope** to avoid `pending_approval`
+- `requested` accepts the same structure as the scope create: iterate adjusting capabilities until `action` is `"approve"`
+- `$gte`/`$lte` conditions indicate ranges (e.g. `{"$gte": 1, "$lte": 2}` = between 1 and 2 GB)
+- If no approval actions are configured for the environment, the dry-run may return an error: it means there are no policies and the scope will be created without validation
 
 ---
 
-## @action PATCH /scope/{id}
+## @action Change a scope
 
-Modifica un scope existente. Permite cambiar capabilities, requested_spec, tier, asset_name y nombre.
+Changes an existing scope. Allows changing capabilities, requested_spec, tier, asset_name and name.
 
-### Flujo obligatorio
+### Mandatory flow
 
-> **IMPORTANTE**: Este flujo usa `/np-api fetch-api` para LECTURA (discovery)
-> y `/np-developer-actions exec-api` para ESCRITURA. NUNCA usar `curl` ni `/np-api` para PATCH.
+> Discovery uses `np_read` / `np_list`. The write uses `np_patch`.
 
-#### Paso 1: Obtener estado actual del scope
+#### Step 1: Current state of the scope
 
-```bash
-np-api fetch-api "/scope/<scope_id>"
-```
+`np_read {entity: "scope", id: "<scope_id>"}`
 
-Verificar:
-- `status` debe ser `active` (no se puede modificar un scope en `creating`, `failed`, `deleted`)
-- Tomar nota de los valores actuales de `capabilities`, `requested_spec`, `tier`, `asset_name`
+Check:
+- `status` must be `active` (a scope in `creating`, `failed`, `deleted` cannot be changed)
+- Note the current values of `capabilities`, `requested_spec`, `tier`, `asset_name`
 
-#### Paso 2: Identificar que se quiere cambiar
+#### Step 2: Identify what to change
 
-Preguntar al usuario que campo(s) quiere modificar. Campos modificables:
+Ask the user which field(s) to change. Changeable fields:
 
-| Campo | Descripcion | Ejemplo |
+| Field | Description | Example |
 |-------|-------------|---------|
-| `name` | Nombre del scope | `"Production Argentina v2"` |
-| `tier` | Prioridad: `important`, `default` | `"important"` |
-| `asset_name` | Asset para deployments | `"docker-image-asset"` |
-| `requested_spec` | CPU, memoria, storage | `{"memory_in_gb": 2}` |
-| `capabilities` | Configuracion del scope | Ver estructura abajo |
+| `name` | Scope name | `"Production Argentina v2"` |
+| `tier` | Priority: `important`, `default` | `"important"` |
+| `asset_name` | Asset for deployments | `"docker-image-asset"` |
+| `requested_spec` | CPU, memory, storage | `{"memory_in_gb": 2}` |
+| `capabilities` | Scope configuration | See structure below |
 
-**Campos NO modificables despues de crear:**
+**NOT changeable after creation:**
 - `type` (web_pool_k8s, custom, etc.)
 - `provider`
 - `dimensions`
 - `capabilities.visibility.reachability` (public/private)
 
-#### Paso 3: Si se modifican capabilities, obtener capabilities actuales completas
+#### Step 3: If capabilities change, get the full current capabilities
 
-```bash
-np-api fetch-api "/scope/<scope_id>" | jq '.capabilities'
-```
+From the step 1 scope take `capabilities`.
 
-**IMPORTANTE**: El PATCH de capabilities hace merge parcial. Solo enviar las capabilities
-que se quieren cambiar — las demas se mantienen. Pero dentro de cada capability, enviar
-la estructura completa.
+**IMPORTANT**: the capabilities patch does a partial merge. Send only the capabilities to change; the others stay. But inside each capability, send the full structure.
 
-Ejemplo: para cambiar solo la memoria de 1GB a 2GB:
+Example: to change only memory from 1GB to 2GB:
 ```json
 {"capabilities": {"memory": {"memory_in_gb": 2}}}
 ```
 
-Ejemplo: para cambiar auto_scaling:
+Example: to change auto_scaling:
 ```json
 {
   "capabilities": {
@@ -837,53 +697,40 @@ Ejemplo: para cambiar auto_scaling:
 }
 ```
 
-#### Paso 4: Verificar contra policies (si aplica)
+#### Step 4: Check against policies (if applicable)
 
-Si el cambio afecta campos evaluados por policies (memoria, scheduled_stop, tipo),
-usar dry-run para validar:
+If the change affects fields evaluated by policies (memory, scheduled_stop, type), validate with the dry-run:
 
-```bash
-action-api.sh exec-api --method POST --data '{
-  "nrn": "<app_nrn>",
-  "action": "scope:create",
-  "dimensions": <scope_dimensions>,
-  "requested": <scope_completo_con_cambios>
-}' "/approval/dry-run"
-```
+`np_create {entity: "approval/dry-run", body: {"nrn": "<app_nrn>", "action": "scope:create", "dimensions": <scope_dimensions>, "requested": <full scope with the changes>}}`
 
-#### Paso 5: Confirmar con el usuario
+#### Step 5: Confirm with the user
 
-Mostrar un resumen amigable:
+Show a friendly summary:
 
-> Voy a modificar el scope **Production Argentina** (ID: 5):
+> I'll change the scope **Production Argentina** (ID: 5):
 >
-> - **Memoria**: 1 GB -> 2 GB
-> - **Auto-scaling**: deshabilitado -> habilitado (min: 2, max: 5)
+> - **Memory**: 1 GB -> 2 GB
+> - **Auto-scaling**: disabled -> enabled (min: 2, max: 5)
 >
-> Confirmas?
+> Confirm?
 
-#### Paso 6: Ejecutar
+#### Step 6: Execute
 
-```bash
-action-api.sh exec-api --method PATCH --data '<json>' "/scope/<scope_id>"
-```
+`np_patch {entity: "scope", id: "<scope_id>", body: {...}}`
 
-#### Paso 7: Verificar resultado
+#### Step 7: Verify
 
-```bash
-np-api fetch-api "/scope/<scope_id>"
-```
+`np_read {entity: "scope", id: "<scope_id>"}`
 
-Verificar que los campos modificados se actualizaron correctamente.
-Si el scope pasa a `updating`, monitorear hasta que vuelva a `active`.
+Check the changed fields updated correctly. If the scope goes to `updating`, monitor until it is back to `active`.
 
-### Campos del body (PATCH)
+### Body fields (patch)
 
-Solo enviar los campos que se quieren cambiar:
+Send only the fields to change:
 
 ```json
 {
-  "name": "Nuevo nombre",
+  "name": "New name",
   "tier": "important",
   "asset_name": "docker-image-asset",
   "requested_spec": {
@@ -899,124 +746,116 @@ Solo enviar los campos que se quieren cambiar:
 }
 ```
 
-### Ejemplo
+### Examples (bodies for `np_patch {entity: "scope", id: 5}`)
 
-```bash
-# Cambiar asset_name (prerequisito para primer deployment)
-action-api.sh exec-api --method PATCH --data '{"asset_name":"docker-image-asset"}' "/scope/5"
-
-# Cambiar memoria
-action-api.sh exec-api --method PATCH --data '{"capabilities":{"memory":{"memory_in_gb":2}}}' "/scope/5"
-
-# Habilitar auto-scaling
-action-api.sh exec-api --method PATCH --data '{"capabilities":{"auto_scaling":{"enabled":true,"instances":{"amount":1,"min_amount":2,"max_amount":10},"cpu":{"min_percentage":30,"max_percentage":50},"memory":{"target":50,"enabled":false}}}}' "/scope/5"
-
-# Habilitar scheduled stop
-action-api.sh exec-api --method PATCH --data '{"capabilities":{"scheduled_stop":{"timer":"3600","enabled":true}}}' "/scope/5"
+```json
+{"asset_name": "docker-image-asset"}
 ```
+Change `asset_name` (prerequisite for the first deployment).
 
-### Notas
+```json
+{"capabilities": {"memory": {"memory_in_gb": 2}}}
+```
+Change memory.
 
-- El PATCH es parcial — solo se actualizan los campos enviados
-- Cambios de capabilities pueden requerir un re-deploy para aplicarse (depende del provider)
-- Cambios de `requested_spec.memory_in_gb` pueden requerir que el scope pase por `updating`
-- **`visibility.reachability` NO se puede cambiar** despues de crear el scope
-- `asset_name` se usa frecuentemente en el flujo de deploy (ver deployments.md Paso 5)
-- Si el PATCH activa policies que no se cumplen, el scope puede pasar a `pending_approval` (approval action `scope:write`). Consultar `GET /approval?nrn=<scope_nrn>` para ver el approval y sus policies
-- Si el scope queda en `pending`/`updating` sin progreso, verificar entity hooks: `GET /entity_hook?nrn=<scope_nrn>&entity_name=scope`
+```json
+{"capabilities": {"auto_scaling": {"enabled": true, "instances": {"amount": 1, "min_amount": 2, "max_amount": 10}, "cpu": {"min_percentage": 30, "max_percentage": 50}, "memory": {"target": 50, "enabled": false}}}}
+```
+Enable auto-scaling.
+
+```json
+{"capabilities": {"scheduled_stop": {"timer": "3600", "enabled": true}}}
+```
+Enable scheduled stop.
+
+### Notes
+
+- The patch is partial: only the fields sent are updated
+- Capability changes may need a re-deploy to apply (depends on the provider)
+- `requested_spec.memory_in_gb` changes may take the scope through `updating`
+- **`visibility.reachability` CANNOT be changed** after creating the scope
+- `asset_name` is used often in the deploy flow (see deployments.md step 5)
+- If the patch triggers unmet policies, the scope may go to `pending_approval` (approval action `scope:write`). Read `np_list {entity: "approval", filters: {nrn: "<scope_nrn>"}}` for the approval and its policies
+- If the scope stays in `pending`/`updating` with no progress, check entity hooks for the scope NRN with `entity_name=scope` (no list tool here, see step 9c)
 
 ---
 
-## @action DELETE /scope/{id}
+## @action Delete a scope
 
-Elimina un scope. La eliminacion destruye toda la infraestructura asociada (instancias, servicios del scope).
+Deletes a scope. Deletion destroys all associated infrastructure (instances, the scope's services).
 
-### Flujo obligatorio
+### Mandatory flow
 
-#### Paso 1: Verificar estado del scope
+#### Step 1: Check the scope state
 
-```bash
-np-api fetch-api "/scope/<scope_id>"
-```
+`np_read {entity: "scope", id: "<scope_id>"}`
 
-Verificar:
-- `status` debe ser `active` o `failed` (no se puede eliminar un scope en `creating` o `deleting`)
-- Tomar nota del `name`, `dimensions`, y `type` para confirmar con el usuario
+Check:
+- `status` must be `active` or `failed` (a scope in `creating` or `deleting` cannot be deleted)
+- Note `name`, `dimensions` and `type` to confirm with the user
 
-#### Paso 2: Verificar que no haya deployments activos
+#### Step 2: Check there are no active deployments
 
-```bash
-np-api fetch-api "/deployment?scope_id=<scope_id>&status=running"
-```
+`np_list {entity: "deployment", filters: {scope_id: "<scope_id>", status: "running"}}`
 
-Si hay deployments en status `running`:
-- **Advertir al usuario** que eliminar el scope destruira los deployments activos
-- Recomendar finalizar los deployments primero (PATCH status=finalizing)
-- Si el usuario insiste, proceder con la advertencia
+If there are deployments in `running`:
+- **Warn the user** that deleting the scope destroys the active deployments
+- Recommend finalizing the deployments first (patch status=finalizing)
+- If the user insists, proceed with the warning
 
-#### Paso 3: Verificar links asociados
+#### Step 3: Check associated links
 
-```bash
-np-api fetch-api "/link?nrn=<scope_nrn_encoded>"
-```
+`np_list {entity: "link", filters: {nrn: "<scope_nrn>"}}`
 
-Si hay links activos en el scope:
-- Informar al usuario que los links se eliminaran junto con el scope
-- Listar los servicios afectados
+If there are active links on the scope:
+- Tell the user the links are deleted along with the scope
+- List the affected services
 
-#### Paso 4: Confirmar con el usuario
+#### Step 4: Confirm with the user
 
-Mostrar un resumen claro de lo que se va a destruir:
+Show a clear summary of what will be destroyed:
 
-> **ATENCION: Operacion destructiva e irreversible**
+> **WARNING: destructive and irreversible operation**
 >
-> Voy a eliminar el scope **Production Argentina** (ID: 5):
+> I'll delete the scope **Production Argentina** (ID: 5):
 >
-> - **Tipo**: Kubernetes
+> - **Type**: Kubernetes
 > - **Dimensions**: environment=production, country=argentina
-> - **Deployments activos**: 1 (se destruira)
-> - **Links**: 2 (se eliminaran)
+> - **Active deployments**: 1 (will be destroyed)
+> - **Links**: 2 (will be deleted)
 >
-> Esta accion eliminara toda la infraestructura asociada. No se puede deshacer.
+> This deletes all associated infrastructure. It cannot be undone.
 >
-> Confirmas? (escribe "si, eliminar" para confirmar)
+> Confirm? (type "yes, delete" to confirm)
 
-**Pedir confirmacion explicita y enfatica** dado que es una operacion destructiva.
+**Ask for explicit, emphatic confirmation** since it is destructive.
 
-#### Paso 5: Ejecutar
+#### Step 5: Execute
 
-```bash
-action-api.sh exec-api --method DELETE --data '{}' "/scope/<scope_id>"
-```
+`np_delete {entity: "scope", id: "<scope_id>"}`
 
-#### Paso 6: Verificar resultado
+#### Step 6: Verify
 
-```bash
-np-api fetch-api "/scope/<scope_id>"
-```
+`np_read {entity: "scope", id: "<scope_id>"}`
 
-El scope deberia pasar a `deleting` y eventualmente a `deleted`.
-Si queda en `deleting` por mucho tiempo, verificar service actions:
+The scope should go to `deleting` and eventually `deleted`. If it stays in `deleting` for a long time, check the service actions:
 
-```bash
-# Si el scope tiene instance_id
-np-api fetch-api "/service/<instance_id>/action?limit=5"
-```
+`np_list {entity: "service/action", params: {serviceId: "<instance_id>"}, filters: {limit: 5}}` (if the scope has an `instance_id`)
 
-### Comportamiento del DELETE
+### DELETE behavior
 
-- **Response**: `DELETE /scope/{id}` devuelve **body vacío** (HTTP 204) en éxito. No hay JSON de confirmación.
-- **Rename**: Al eliminarse, el scope se renombra automáticamente a `deleted-{timestamp}-{name}` (ej: `deleted-1772074494275-Production Argentina`)
-- **Status `failed`**: Si el deprovisionamiento de infra falla (ej: error borrando ingress en K8s), el scope queda en status `failed` con el nombre ya renombrado a `deleted-...`. Usar `GET /scope/{id}?include_messages=true` para ver el error específico.
-- **Scopes sin `instance_id`**: Los scopes que nunca tuvieron infraestructura provisionada (`instance_id: null`) pueden fallar al eliminar porque no hay service actions que consultar. Los errores se ven en `messages[]` del scope (con `include_messages=true`).
+- **Response**: `np_delete {entity: "scope", id}` returns an **empty body** (HTTP 204) on success. No confirmation JSON.
+- **Rename**: on deletion the scope is renamed automatically to `deleted-{timestamp}-{name}` (e.g. `deleted-1772074494275-Production Argentina`)
+- **Status `failed`**: if infra deprovisioning fails (e.g. error deleting the ingress in K8s), the scope stays `failed` with the name already renamed to `deleted-...`. Read it with messages (`np_list {entity: "scope", filters: {application_id, include_messages: true}}`) for the specific error.
+- **Scopes without `instance_id`**: scopes that never had infrastructure provisioned (`instance_id: null`) can fail to delete because there are no service actions to check. The errors show in the scope's `messages[]` (with `include_messages`).
 
-### Notas
+### Notes
 
-- La eliminacion es **asincrona** — el scope pasa por `deleting` antes de llegar a `deleted`
-- La eliminacion destruye: instancias, load balancers, DNS records, y cualquier recurso del scope
-- Los parametros asociados al scope se eliminan
-- Los links se desvinculan/eliminan
-- Si el scope tiene deployments `running`, se destruyen sin ventana de rollback
-- **No se puede deshacer** — para recuperar, hay que crear un scope nuevo desde cero
-- La eliminación puede triggerear un approval de `scope:delete`. Si el scope no pasa a `deleting`, verificar `GET /approval?nrn=<scope_nrn>` para ver si hay un approval pendiente
-- Si el scope queda bloqueado sin approval, verificar entity hooks: `GET /entity_hook?nrn=<scope_nrn>&entity_name=scope`
+- Deletion is **asynchronous**: the scope goes through `deleting` before `deleted`
+- Deletion destroys: instances, load balancers, DNS records, and any scope resource
+- The parameters associated with the scope are deleted
+- The links are unlinked/deleted
+- If the scope has `running` deployments, they are destroyed with no rollback window
+- **It cannot be undone**: to recover, create a new scope from scratch
+- Deletion may trigger a `scope:delete` approval. If the scope doesn't go to `deleting`, read `np_list {entity: "approval", filters: {nrn: "<scope_nrn>"}}` for a pending approval
+- If the scope is blocked with no approval, check entity hooks for the scope NRN with `entity_name=scope` (no list tool here, see step 9c)

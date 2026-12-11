@@ -8,25 +8,26 @@ Ids are opaque and not ordered: never take the "latest" or "first" of anything f
 
 ## Find the requests
 
-```bash
-# Requests under an NRN (the NRNs below it included)
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/list_runs.sh \
-  --nrn "organization=1:account=2:namespace=3" --limit 50
-
-# Only those still open
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/list_runs.sh \
-  --nrn "organization=1:account=2:namespace=3" --status pending
+```
+np_list {entity: "approval", filters: {nrn: "organization=1:account=2:namespace=3"}}
+np_list {entity: "approval", filters: {nrn: "organization=1:account=2:namespace=3", status: "pending"}}
 ```
 
-The call is `GET /approval?mode=checklist`. `mode` takes `policy`, `checklist` or `manual`. Keep `--nrn` on every call: without
+The first lists the requests under an NRN (the NRNs below it included), the second only those still open. From the result,
+keep the rows whose `mode` is `checklist`.
+
+The API has its own filter for this, `mode`, which takes `policy`, `checklist` or `manual`, and a `limit` that
+sets the page size. `needs CLI`: neither is a filter the tool sends for this list, so `np_list` leaves them out
+and says so. To narrow the list, use the filters it does declare (`status`, `entity_name`, `entity_action`,
+`approval_action_id`, `dimensions`), or query the Customer Lake. Keep `nrn` on every call: without
 it the list needs the permission to list every request of the organization.
 
-- **`--status`** filters the stored status of the request. A request reads `expired` once its reply deadline has passed,
-  whatever is stored, so `--status pending` can return rows that read `expired`.
+- **`status`** filters the stored status of the request. A request reads `expired` once its reply deadline has passed,
+  whatever is stored, so `status: "pending"` can return rows that read `expired`.
 - **The order of the list is not promised.** Sort by `created_at`.
 - **`accepts_reply`** is on every row: whether the card's approve and deny links, or a direct approve or deny call, would be
   accepted now. It is a fact about the request, not about you, and it is absent when the API cannot tell. What it means in
-  checklist mode: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/request-lifecycle.md`.
+  checklist mode: `docs/operations/request-lifecycle.md`.
 
 Each row carries a `checklist` summary next to the request fields:
 
@@ -59,17 +60,17 @@ Each row carries a `checklist` summary next to the request fields:
 
 - `items_summary` is the summary the run read carries (below), computed for the requester on a list row.
 - `waiting_on` says who the request waits on. It is read with the run: see "What the run says now".
-- For analyses across many requests (every run that took more than a day to resolve), query the Customer Lake with the np-lake
-  skill instead of paging this list.
+- For analyses across many requests (every run that took more than a day to resolve), query the Customer Lake with
+  `np_lake_query` (the `np-lake` skill) instead of paging this list.
 
 ## Read one run
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/get_run.sh --approval-id 1001
+```
+np_list {entity: "approval/checklist", params: {id: 1001}}
 ```
 
-The call is `GET /approval/1001/checklist`. An approval that does not exist answers `400` ("Approval request not found"); one that
-has no run answers `404` ("Checklist run not found").
+`id` is the approval request's id. An approval that does not exist answers
+`400` ("Approval request not found"); one that has no run answers `404` ("Checklist run not found").
 
 ```jsonc
 {
@@ -124,15 +125,15 @@ clients. Read the `specification_*` ones.
   or `aggregation_parse_error: …`; `cancelled` reads `approval_cancelled` or `superseded_by_aggregator`; `expired` reads
   `expired`. It is `null` while the run is open. On a composite run, an `approve` reads `null` at the run whatever its
   entries' reasons. What each means:
-  `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/aggregation.md`, "Outcomes".
+  `docs/concepts/aggregation.md`, "Outcomes".
 - **`started_at`, `resolved_at`.**
 - **`specification_snapshot` and `context_snapshot`** are the specification and the context as they were when the run began.
-  They are large: project the parts you need with `jq`.
+  They are large: from the result, take only the parts you need.
 
 ### What the run says now
 
 - **`waiting_on`** is `system`, `requester`, `reviewer` or `null`. It is the same value the list rows carry.
-  `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/request-lifecycle.md` says what to do for each.
+  `docs/operations/request-lifecycle.md` says what to do for each.
 - **`available_actions`** is what the reader can do with the request now: `cancel` while it is pending, `override` while the run
   holds for an override, and `ask_for_manual` for a reader who may act for the requester while a manual review is still
   possible. It is empty once the request is approved, auto-approved, denied, auto-denied, cancelled or expired. An approved
@@ -155,7 +156,7 @@ the leaf items add what applies to their type:
 | `sub_status` | Why it ended as it did: `not_applicable`, `not_required` (the run approved before it had to run), `not_evaluated` (the run failed first), a manual review that closed the item, `vacuous`, `gate_failed`, or `null` |
 | `message` | For a condition, `condition_met` or `condition_not_met` |
 | `state` | The stored state. For a condition, `state.details.query` is the query it evaluated |
-| `actionable_by_me` | Manual items only: whether **you** could answer it now. It follows the item's rules on who answers, evaluated for the reader's token, so two readers can see different values. `false` on a resolved run |
+| `actionable_by_me` | Manual items only: whether **you** could answer it now. It follows the item's rules on who answers, evaluated for the reader's token (here, the identity behind this connection), so two readers can see different values. `false` on a resolved run |
 | `resolved_by` | Who answered a manual item, and when |
 | `input_values`, `validations`, `validation_states` | The submitted form, the item's validations (`id`, `type`, `message`) and their results |
 | `failed_attempt` | Present while an external validation has sent a person's answer back to `pending`: `user_id`, `at`, `intended_status`, `validation_id`, `reason` (`refused` or `dispatch_failed`). The next answer clears it |
@@ -164,7 +165,7 @@ the leaf items add what applies to their type:
 | `resource`, `group_id`, `children`, `fan_out` | The resource a per-deployment child stands for, its group, and a group's children and expansion counts |
 | `visibility` | `visible` or `hidden`; see "Hidden items" |
 
-What each item type and `behavior` means: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md`. In a fan-out child,
+What each item type and `behavior` means: `docs/concepts/item-types.md`. In a fan-out child,
 another per-deployment item's id names its sibling: the same file, "Reading another item from a child".
 
 **`items_summary`** counts the visible leaf items. A hidden item counts only in `hidden`. `passed`, `failed`, `pending`,
@@ -172,39 +173,35 @@ another per-deployment item's id names its sibling: the same file, "Reading anot
 `total` only, so the buckets may not add up to it. `pending` includes `latent` and `in_progress`.
 
 **`first_pending_actionable_by_me`** names the first pending item someone could act on. On the list rows and
-`GET /approval/{id}` it is computed for the requester; the run read names a pending external item, or a manual item the reader
+the read of one request (`np_read {entity: "approval", id}`) it is computed for the requester; the run read names a pending external item, or a manual item the reader
 could answer. "Can I answer this?" is
-`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/manual-approvals.md`'s subject.
+`docs/operations/manual-approvals.md`'s subject.
 
-```bash
-# The failed gates, with the query they evaluated
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/get_run.sh --approval-id 1001 \
-  | jq '[.items[] | select(.status == "failed" and .behavior == "gate") | {id, title, query: .state.details.query}]'
-```
+The failed gates, with the query they evaluated: `np_list {entity: "approval/checklist", params: {id: 1001}}`; from the
+result, take `id`, `title` and `state.details.query` of every entry of `items[]` with `status: "failed"` and
+`behavior: "gate"`.
 
 ### Hidden items
 
 A specification can declare `visibility: hidden` on an item or a group
-(`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md`, "Visibility"). The run read resolves it for this run, so an agent reads the result instead of re-deriving it:
+(`docs/concepts/item-types.md`, "Visibility"). The run read resolves it for this run, so an agent reads the result instead of re-deriving it:
 
 - Every entry of `items[]`, groups included, carries the effective `visibility`: `visible`, or `hidden` while the item neither
   decides nor holds the run. A hidden gate that failed, or that the open run waits on, arrives `visible`, and so do its ancestor
-  groups. `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md` says when a hidden item shows anyway.
+  groups. `docs/concepts/item-types.md` says when a hidden item shows anyway.
 - `items_summary` leaves hidden items out of `total`, every bucket and `first_pending_actionable_by_me`, and counts them in
   `hidden`.
 - `specification_snapshot` still carries every item as declared.
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/get_run.sh --approval-id 1001 \
-  | jq '[.items[] | select(.visibility == "hidden") | {id, type, behavior, status, sub_status, depends_on}]'
-```
+The hidden items of a run: from the same run read, take `id`, `type`, `behavior`, `status`, `sub_status` and `depends_on` of
+every entry of `items[]` whose `visibility` is `hidden`.
 
 A hidden item is still evaluated, aggregated and audited: its events and logs read as any other item's.
 
 ## Composite runs (deployment groups)
 
 A deployment group gated by different checklist actions has one run, with one entry per action. The rules that decide what
-blocks the group are in `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/modes.md`. The read, from the group's approval,
+blocks the group are in `docs/concepts/modes.md`. The read, from the group's approval,
 differs from a single-specification run in these fields:
 
 ```jsonc
@@ -253,8 +250,8 @@ differs from a single-specification run in these fields:
   references and `items_summary`. Each top-level item, and each child of a top-level fan-out, carries `specification_entry`
   (`"s2"`), `base_title` (the original title) and `title` (`"<base_title> · <label>"`). Group the top-level items by
   `specification_entry` to see one checklist per entry.
-- **Use the prefixed id everywhere an item id goes:** `items[]`, events, `list_item_logs.sh --item-id s2__coverage_gate`, and
-  the answer routes. An unprefixed or unknown id is refused.
+- **Use the prefixed id everywhere an item id goes:** `items[]`, events, the item's logs (`s2__coverage_gate`), and
+  an answer to an item. An unprefixed or unknown id is refused.
 - **An entry's own `aggregate_status`, `final_outcome` and `outcome_reason`** say how that entry stands. An entry the run closed
   before it finished (after another entry's deny, an expiry or a manual review) reads as unfinished, with `final_outcome: null`,
   never as a failed gate.
@@ -266,46 +263,41 @@ differs from a single-specification run in these fields:
 
 ## Events
 
-```bash
-# The first 100 events
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/list_events.sh --approval-id 1001 --limit 100
+Every run keeps an event trail: what happened to the run and to each of its items, in order.
 
-# The next page: pass the last sequence_number you received
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/list_events.sh --approval-id 1001 --limit 100 --after-sequence 100
+`needs CLI: reading a run's events` — no tool reads them yet, so no call here reads the event trail. Read the run instead
+(`np_list {entity: "approval/checklist", params: {id: 1001}}`).
 
-# Only some types
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/list_events.sh --approval-id 1001 \
-  --types item.status_changed,aggregation.evaluated
-```
+What the run read already tells without the trail: each item's `status`, `sub_status`, `message` and `state`, who answered a
+manual item (`resolved_by`), `failed_attempt`, `validation_states` and `override_metadata`.
 
-The call is `GET /approval/1001/checklist/events`. It answers `{ "checklist_run_id", "results": [...], "limit" }`:
+A read of the trail is a page, `{ "checklist_run_id", "results": [...], "limit" }`:
 
-- **Events come back oldest first**, ordered by `sequence_number`, which grows by run. So `--limit 100` returns the **first** 100.
-  To read the latest events, page forward with `--after-sequence` until a page comes back short.
-- **`--limit`** sets the page size. There is no total and no cursor: the page is full when `results` holds `limit` events.
-- **`--types`** is a comma-separated list. A type that does not exist matches nothing.
+- **Events come back oldest first**, ordered by `sequence_number`, which grows by run. So a page of 100 holds the **first** 100.
+  The latest events are on the last page: each page starts after the last `sequence_number` of the one before, until a page
+  comes back short.
+- **`limit`** is the page size. There is no total and no cursor: the page is full when `results` holds `limit` events.
+- **A read can be narrowed to some event types**, such as `item.status_changed` and `aggregation.evaluated`. A type that does
+  not exist matches nothing.
 - **Each event** is `{ sequence_number, event_type, occurred_at, actor, payload }`. `actor` is `user:<id>` for a person,
   `external` for an external system's callback, a `system…` label for the platform, or `null`.
 - **Types you will read most:** `checklist.created`, `item.status_changed`, `item.answer_recorded` (a person's answer, with the
-  why; a large form arrives as `inputs_digest`, see `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/inputs-and-validations.md`), `aggregation.evaluated`, `checklist.aggregated`, `action.outcome_resolved`, `checklist.cancelled`, `checklist.expired`. An external item that timed out is an `item.status_changed` event with `to: timed_out`.
+  why; a large form arrives as `inputs_digest`, see `docs/concepts/inputs-and-validations.md`), `aggregation.evaluated`, `checklist.aggregated`, `action.outcome_resolved`, `checklist.cancelled`, `checklist.expired`. An external item that timed out is an `item.status_changed` event with `to: timed_out`.
 - An event on a composite run names its item with the prefixed id.
 
 ## Item logs
 
 For diagnosing one item, especially an `external` one:
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/list_item_logs.sh \
-  --approval-id 1001 --item-id snyk_high_severity --level error --limit 50
-```
+`needs CLI: reading an item's logs` — no tool reads them yet, so no call here reads an item's logs. Read the item in the run
+instead (`np_list {entity: "approval/checklist", params: {id: 1001}}`): its `status`, `sub_status`, `message` and `state`.
 
-The call is `GET /approval/1001/checklist/items/snyk_high_severity/logs`. It answers
-`{ "checklist_run_id", "item_id", "results": [...], "limit" }`, oldest first. Each log is `{ id, item_id, occurred_at, level,
+A read of an item's logs is a page, `{ "checklist_run_id", "item_id", "results": [...], "limit" }`, oldest first. Each log is `{ id, item_id, occurred_at, level,
 message, details }`.
 
-- **`--level`** is `debug`, `info`, `warn` or `error`; another value is a `422`.
-- **`--limit`** sets the page size.
-- **Take `--item-id` from `items[].id` of the run read.** On a composite run it is the prefixed id, and an id without its `s<n>__`
+- **`level`** is `debug`, `info`, `warn` or `error`, and a read can be narrowed to one; another value is a `422`.
+- **`limit`** is the page size.
+- **Take the item id from `items[].id` of the run read.** On a composite run it is the prefixed id, and an id without its `s<n>__`
   prefix, or one the run does not have, is refused. On any other run an id that is not an item answers `200` with an empty
   list, which reads like an item with no logs.
 - **An external item stuck `pending` or `in_progress`:** read its logs for the dispatch result, then its events for
@@ -315,5 +307,5 @@ message, details }`.
 
 ## From a run id to its request
 
-The run read carries `approval_request_id`, and every list row carries `checklist_run_id`. A run id alone has no lookup route:
-list the requests under the NRN and match `checklist.run_id`.
+The run read carries `approval_request_id`, and every list row carries `checklist_run_id`. A run id alone has no lookup of its own:
+list the requests under the NRN (`np_list {entity: "approval", filters: {nrn}}`) and match `checklist.run_id`.

@@ -3,7 +3,7 @@
 # JSON Schema Reference
 
 A report definition is a single object — there is only one format (no widget files, no separate
-metadata file). The full envelope, persisted via `POST /report` / `PATCH /report/<id>` (see
+metadata file). The full envelope, persisted via `np_create {entity: "report", body}` / `np_patch {entity: "report", id, body}` (see
 `api-reference.md`):
 
 ```json
@@ -19,7 +19,7 @@ metadata file). The full envelope, persisted via `POST /report` / `PATCH /report
 | `ui_schema` | object | DynamicForm layout — snake_case key |
 | `queries` | object | query-id → `{ source, params?, target, mapping? }` — see **Queries** below |
 | `visibility` | enum | `user` (default) \| `organization` \| `platform` |
-| `category_id` | uuid\|null | from `fetch_np_api_url.sh "/report_category"` |
+| `category_id` | uuid\|null | ask the user; category listing is a gap (`needs CLI: report category listing`) |
 | `nrn_level` | enum | `organization` (default) \| `account` \| `namespace` \| `scope` |
 
 The frontend's `DynamicForm` component receives `schema`, `ui_schema`, and `data` as props. An

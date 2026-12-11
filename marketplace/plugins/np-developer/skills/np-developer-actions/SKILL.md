@@ -1,291 +1,146 @@
 ---
 name: np-developer-actions
 description: This skill should be used when the user asks to "create a scope", "deploy an application", "manage parameters", "create an app", "trigger a build", "create a release", "link a service", or needs to perform day-to-day developer operations on nullplatform entities via the API.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/skills/np-developer-actions/scripts/*.sh)
+mcp:
+  status: partial
+  ported_from: 13196ba
+  needs_cli:
+    - "read the repo's local .np/application.yaml (project context): ask the user for the application instead"
+    - "git: check whether the working directory is a repo, clone the new application's repository, commit .claude/ (applications.md, step 9): return the commands for the user to run"
+    - "HTTP GET to a scope's public domain + health check path (deployments.md, steps 10c and 11a): ask the user to check it"
+    - "kubectl against the cluster to read agent logs (scopes.md, one diagnostic row): ask the user"
+    - "list the entity hook instances of an NRN (GET /entity_hook?nrn=…&entity_name=…; applications.md, deployments.md, scopes.md): np_read one hook by id, or the user checks the hooks in the UI"
+    - "list the scope capabilities an application can configure (GET /capability?nrn=<app_nrn>&target=scope; scopes.md, step 3): take them from an existing scope and np_describe"
+    - "ask whether an approval can be executed (GET /approval/{id}/can_execute; deployments.md, scopes.md): read execution_status and its age from the approval"
+    - "ask for manual review of a checklist (POST /approval/{id}/checklist/ask-for-manual with a reason; deployments.md, step 10a-CHK): the user does it from the nullplatform UI"
+  drop:
+    - scripts/action-api.sh
 ---
 
 # np-developer-actions
 
-Operaciones de developer en Nullplatform: crear scopes, desplegar, gestionar parametros.
-Cada operacion es un flujo multi-paso con discovery, confirmacion y verificacion.
+> **How this skill runs.** Every nullplatform call here is a tool of the nullplatform MCP server (`np_list`, `np_read`, `np_lake_query`, …). If you do not have those tools, the server is not connected: stop, tell the user this skill needs the nullplatform MCP server of their organization, and send them to [Connect an AI assistant to nullplatform](https://docs.nullplatform.com/docs/mcp-server), which gives their organization's URL and the steps for their assistant. Continue once the tools are there. A step marked `needs CLI` is one those tools cannot do. If it gives a command and you have a shell, run it; otherwise tell the user what the step says to do and continue with what they send back.
 
-## Comando: $ARGUMENTS
+Developer operations on nullplatform: create scopes, deploy, manage parameters, services and links.
+Each operation is a multi-step flow with discovery, confirmation and verification.
 
-## Pre-flight: contexto del proyecto (`.np/`)
+Writes (`np_create`, `np_update`, `np_patch`, `np_delete`) go through only if this connection's token allows them. If the platform refuses one, stop and give the user the body you would have sent.
 
-Antes de resolver en que aplicacion, namespace o account opera una tarea, aplicar
-el pre-flight de `np-api`: si el repo tiene `.np/application.yaml`, sus IDs son los
-defaults y no se pregunta "¿que aplicacion?". Si el usuario nombra otra app en la
-sesion, se le hace caso. → Ver `/np-api` (seccion "Pre-flight: project context").
+## Project context
 
-## Cuando usar este skill
+Before resolving which application, namespace or account a task targets, apply the `np-api` pre-flight (`np_skill_read {name: "np-api"}`, section "Pre-flight: project context"). The repo's `.np/application.yaml` is a local file: needs CLI: read local file. Without it, take the ids the user gives you, or resolve a name with the lake (see below). If the user names another app in the session, use that one.
 
-Usar este skill cuando el usuario quiera:
-- **Crear una aplicacion** (nueva app con template y repositorio en un namespace)
-- **Crear un servicio** (provisionar infraestructura: database, cola, cache, etc.)
-- **Crear un scope** (ambiente/target de deployment) en una aplicacion
-- **Desplegar** (crear o actualizar un deployment en un scope)
-- **Crear o modificar parametros** (variables de entorno) de una aplicacion o scope
-- **Linkear un servicio** existente y disponible a una aplicacion
-- **Ejecutar una custom action** sobre un servicio o link (operaciones ad-hoc definidas por el platform team)
+## When to use
 
-Palabras clave: crear aplicacion, nueva aplicacion, nueva app, create application,
-crear servicio, nuevo servicio, provisionar, crear base de datos, crear cola,
-crear cache, crear sqs, crear redis, crear postgres, crear dynamodb,
-crear scope, nuevo scope, agregar ambiente, deploy, desplegar, deployment,
-crear parametro, agregar variable, modificar parametro, cambiar variable de entorno,
-environment variable, configurar scope, crear environment, linkear servicio, link service,
-conectar servicio, vincular servicio, linkear base de datos, linkear cola, linkear mcp,
-ejecutar accion, run action, correr accion, custom action, accion custom, operar servicio.
+- **Create an application** (new app with template and repository in a namespace)
+- **Create a service** (provision infrastructure: database, queue, cache, etc.)
+- **Create a scope** (deployment environment/target) in an application
+- **Deploy** (create or update a deployment in a scope)
+- **Create or change parameters** (environment variables) of an application or scope
+- **Link an existing, available service** to an application
+- **Run a custom action** on a service or link (ad-hoc operations defined by the platform team)
 
-## Comandos Disponibles
+## Operations
 
-| Comando | Proposito |
-|---------|-----------|
-| `/np-developer-actions` | Mapa de operaciones disponibles |
-| `/np-developer-actions check-auth` | Verificar autenticacion |
-| `/np-developer-actions search-action <term>` | Buscar acciones por termino |
-| `/np-developer-actions describe-action <action>` | Documentacion completa de la accion |
-| `/np-developer-actions exec-api --method M --data '{...}' "/endpoint"` | Ejecutar operacion |
-
-## Operaciones documentadas
-
-| Operacion | Doc | Descripcion | Requisitos |
+| Operation | Doc (`np_skill_read {name: "np-developer-actions", path}`) | Description | Requirements |
 | --- | --- | --- | --- |
-| Crear aplicacion | `docs/applications.md` | Crear nueva aplicacion con template y repositorio en un namespace | Account y namespace activos; directorio de trabajo no es un repositorio git |
-| Crear servicio | `docs/services.md` | Provisionar nuevo servicio de infraestructura (DB, cola, cache, etc.) | Aplicacion dueña creada; service specification disponible en la org |
-| Crear scope | `docs/scopes.md` | Crear un scope con discovery de tipos, dimensions y capabilities | Aplicacion activa |
-| Desplegar | `docs/deployments.md` | Crear deployment eligiendo build/release y scope target | Scope activo **con `asset_name` seteado**; build exitoso; release activo |
-| Gestionar parametros | `docs/parameters.md` | Crear, modificar y eliminar variables de entorno | Aplicacion o scope donde aplican los parametros |
-| Linkear servicio | `docs/service-links.md` | Linkear un servicio existente y disponible a una aplicacion | Servicio en estado `active`; `linkable_to` del servicio incluye el NRN de la app destino; link specification disponible |
-| Ejecutar custom action | `docs/custom-actions.md` | Ejecutar acciones custom sobre servicios o links | Entidad (servicio o link) activa; action specification definida |
+| Create application | `docs/applications.md` | New application with template and repository in a namespace | Active account and namespace; working directory is not a git repo |
+| Create service | `docs/services.md` | Provision infrastructure (DB, queue, cache, etc.) | Owner application exists; service specification available in the org |
+| Create scope | `docs/scopes.md` | Create a scope: discover types, dimensions, capabilities | Active application |
+| Deploy | `docs/deployments.md` | Create a deployment choosing build/release and target scope | Active scope **with `asset_name` set**; successful build; active release |
+| Manage parameters | `docs/parameters.md` | Create, change and delete environment variables | Application or scope the parameters apply to |
+| Link service | `docs/service-links.md` | Link an existing, available service to an application | Service `active`; service `linkable_to` includes the app NRN; link specification available |
+| Run custom action | `docs/custom-actions.md` | Custom actions on services or links | Active entity; action specification defined |
 
-**IMPORTANTE**: Cada operacion tiene su propio flujo documentado en `docs/`. Leer la doc
-correspondiente ANTES de ejecutar. Los flujos incluyen consultas previas obligatorias via
-`/np-lake` y/o `/np-api fetch-api`.
+`docs/actions-overview.md` has the map of tool calls per operation.
 
----
+**Read the doc for the operation BEFORE executing.** The flows have mandatory discovery reads through `np_lake_query` and/or `np_list` / `np_read`.
 
-## REGLA CRITICA: Confirmacion antes de CADA operacion
-
-**Antes de ejecutar cualquier `exec-api`**, preguntar al usuario explicando:
-1. **QUE** se va a hacer (metodo + endpoint + body completo)
-2. **POR QUE** se hace (el motivo del cambio)
-
-Ejemplo: "Voy a ejecutar `POST /scope` con body `{...}` para crear un scope 'staging' en la
-aplicacion <app_id> con dimension environment=staging. Procedo?"
-
-## REGLA IMPORTANTE: Fuentes de lectura
-
-Este skill usa DOS fuentes de lectura complementarias:
-
-| Necesidad | Usar | Motivo |
-|-----------|------|--------|
-| Buscar entidad por nombre/patron | `/np-lake` | API no soporta busqueda por nombre |
-| Listar entidades con contexto cruzado | `/np-lake` | Una query con JOINs reemplaza N+1 API calls |
-| Audit (quien creo/modifico algo) | `/np-lake` | `audit_events` solo disponible en el lake |
-| Verificar estado actual antes de escribir | `/np-api` | Dato transaccional, real-time |
-| Schemas dinamicos (capabilities, action specs, metadata specs) | `/np-api` | No disponibles en el lake |
-| Obtener NRN completo de una entidad | `/np-api` o `/np-lake` | Ambos lo tienen |
-
-**Fallback**: Si np-lake no esta disponible, TODOS los flujos siguen funcionando
-usando exclusivamente np-api (comportamiento actual).
-
-### Como invocar np-lake
-
-Las queries se ejecutan via el skill `/np-lake`:
-
-```
-np-lake "SELECT ... FROM ... FINAL WHERE _deleted = 0 AND ... LIMIT N"
-```
-
-Reglas SQL del lake:
-- SIEMPRE usar `FINAL` en tablas (deduplica por `_version`)
-- SIEMPRE usar `WHERE _deleted = 0` (excepto `audit_events` que no tiene este campo)
-- SIEMPRE usar `LIMIT`
-- En JOINs: `FROM tabla AS alias FINAL` (alias ANTES de FINAL)
-- Filtro de organizacion es automatico (no agregar `WHERE organization_id = ...`)
-- Tablas de services usan UUID como ID (comparar como string)
+Finding the API shape of an operation (what the old `search-action` / `describe-action` did): `np_describe {query: "<term>"}` or `np_describe {entity, include_body_schema: true}`. The docs above hold the flow-level knowledge.
 
 ---
 
-## Si $ARGUMENTS esta vacio → Mostrar Operaciones Disponibles
+## CRITICAL RULE: confirm before EVERY write
 
-Ejecutar:
+Before any `np_create` / `np_update` / `np_patch` / `np_delete`, tell the user:
+1. **WHAT** you will do (tool + entity + full body)
+2. **WHY** (the reason for the change)
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-developer-actions/scripts/action-api.sh
-```
+Example: "I will call `np_create {entity: "scope"}` with body `{...}` to create a 'staging' scope in application <app_id> with dimension environment=staging. Proceed?"
 
-Muestra el mapa de operaciones disponibles.
+## IMPORTANT RULE: read sources
 
----
+Two complementary read sources:
 
-## Si $ARGUMENTS es "check-auth" → Verificar Autenticacion
+| Need | Use | Why |
+|---|---|---|
+| Find an entity by name/pattern | `np_lake_query` | The API has no name search |
+| List entities with cross-entity context | `np_lake_query` | One JOIN replaces N+1 API calls |
+| Audit (who created/changed something) | `np_lake_query` | `audit_events` exists only in the lake |
+| Verify current state before writing | `np_list` / `np_read` | Transactional, real-time |
+| Dynamic schemas (scope types, action specs, metadata specs) | `np_list` / `np_read` | Not in the lake |
+| Full NRN of an entity | either | Both have it |
 
-Ejecutar:
+**Fallback**: if the lake is unavailable, every flow still works with `np_list` / `np_read` alone.
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-developer-actions/scripts/action-api.sh check-auth
-```
-
-Mostrar el resultado al usuario. Si falla, indicar las opciones:
-
-**RECOMENDADO: NP_API_KEY con permisos de escritura (no expira, token cacheado en ~/.claude/)**
-
-```bash
-export NP_API_KEY='tu-api-key'
-```
-
-1. Ir a Nullplatform UI -> Settings -> API Keys
-2. Crear nueva API Key con permisos de escritura para la organizacion
-3. Agregar `export NP_API_KEY='...'` a `~/.zshrc` o `~/.bashrc`
-
-**Alternativa: NP_TOKEN (expira en ~24h)**
-
-```bash
-export NP_TOKEN='eyJ...'
-```
-
-1. Ir a la UI de Nullplatform
-2. Click en tu perfil (esquina superior derecha)
-3. Click en "Copy personal access token"
+Lake SQL rules (`np_lake_query {sql, params}`):
+- ALWAYS use `FINAL` on tables (dedups by `_version`)
+- ALWAYS use `WHERE _deleted = 0` (except `audit_events`, which has no such field)
+- ALWAYS use `LIMIT`
+- In JOINs: `FROM table AS alias FINAL` (alias BEFORE FINAL)
+- The organization filter is automatic (don't add `WHERE organization_id = ...`)
+- Service tables use UUID ids (compare as string)
+- Bind values with `{name:Type}` placeholders and `params` (e.g. `ILIKE {term:String}` with `params: {term: "%orders%"}`)
 
 ---
 
-## Si $ARGUMENTS comienza con "search-action" → Buscar Acciones
+## Authentication
 
-Ejecutar:
+`np_auth_status` says whether the server has a session and which organization it is bound to. If it fails, the server's credentials (API key / token) must be fixed by whoever runs the server; you cannot set them. Write operations need an API key with write permissions for the organization.
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-developer-actions/scripts/action-api.sh search-action <term>
-```
+## Direct operation requests
 
-Muestra lista de acciones que contienen el termino buscado.
+For "create scope in application 123", "deploy to scope 456", "create parameter DATABASE_URL": **go straight to the matching doc** and follow the flow. No need to call `np_describe` first if the operation is documented.
 
----
+## General flow of an operation
 
-## Si $ARGUMENTS comienza con "describe-action" → Documentacion de Accion
+1. **Discovery**: lake for name/pattern/cross-entity context; `np_list` / `np_read` for dynamic schemas and real-time verification.
+2. **Ask**: ask the user to choose among the options found.
+3. **Confirm**: show the full body and ask for confirmation.
+4. **Execute**: the write tool with the confirmed body.
+5. **Verify**: read the state after execution and diagnose if it failed.
 
-Ejecutar:
+## Anti-patterns
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-developer-actions/scripts/action-api.sh describe-action <action>
-```
-
-Muestra documentacion completa: campos requeridos, body tipico, consultas previas, ejemplo.
-
----
-
-## Si $ARGUMENTS comienza con "exec-api" → Ejecutar Operacion
-
-**ANTES de ejecutar, SIEMPRE:**
-
-1. Haber leido la doc del flujo correspondiente en `docs/`
-2. Haber ejecutado las consultas previas via `/np-lake` y/o `/np-api fetch-api`
-3. Haber mostrado al usuario QUE + POR QUE y recibido confirmacion
-
-Ejecutar:
-
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-developer-actions/scripts/action-api.sh exec-api --method <METHOD> --data '<json>' "<endpoint>"
-```
-
-Retorna el JSON de la respuesta de la API.
+| Bad | Why | Good |
+|---|---|---|
+| Execute without discovery | You don't know the available options | Query the lake and/or `np_list` first |
+| Assume ids or values | They may be wrong | Query with `np_lake_query` or `np_list` / `np_read` |
+| Execute without confirming | The user approves every write | Always confirm |
+| Skip post-execution verification | The operation can fail silently | Always verify status |
+| Search by name with `np_list` | The API has no search: fetch-all + filter | Lake with ILIKE |
+| N+1 API calls for cross-entity data | Slow and fragile | Lake with JOINs |
 
 ---
 
-## Si $ARGUMENTS describe una operacion directa → Ejecutar el flujo documentado
-
-Cuando el usuario invoca el skill con una descripcion como:
-- "crear scope en aplicacion 123"
-- "desplegar en scope 456"
-- "crear parametro DATABASE_URL"
-
-**Ir directamente a la doc correspondiente** en `docs/` y seguir el flujo paso a paso.
-NO es necesario pasar por search-action/describe-action si la operacion ya esta documentada.
-
----
-
-## Flujo general de una operacion
-
-1. **Discovery**: Buscar en np-lake por nombre/patron/contexto cruzado. Complementar con np-api para schemas dinamicos y verificacion real-time.
-2. **Preguntar**: Usar `AskUserQuestion` para que el usuario elija opciones
-3. **Confirmar**: Mostrar el body completo y pedir confirmacion
-4. **Ejecutar**: `exec-api` con el body confirmado
-5. **Verificar**: Consultar el estado post-ejecucion y diagnosticar si fallo
-
----
-
-## Anti-patrones (NO hacer)
-
-| Mal | Por que | Bien |
-|-----|---------|------|
-| Ejecutar sin discovery | No conoces las opciones disponibles | Consultar np-lake y/o np-api primero |
-| Asumir IDs o valores | Pueden ser incorrectos | Consultar con `/np-lake` o `/np-api fetch-api` |
-| Ejecutar sin confirmar | El usuario debe aprobar cada escritura | Siempre confirmar antes |
-| Usar exec-api para leer | Este skill es solo escritura | Usar `/np-lake` o `/np-api fetch-api` para lectura |
-| No verificar post-ejecucion | La operacion puede fallar silenciosamente | Siempre verificar status |
-| Usar np-api para buscar por nombre | API no soporta busqueda, requiere fetch-all + filtrar | Usar np-lake con ILIKE |
-| Hacer N+1 API calls para datos cruzados | Lento y fragil | Usar np-lake con JOINs |
-
----
-
-## Documentar Nuevas Acciones
-
-Cuando descubras una accion nueva o el usuario pida documentarla:
-
-1. Editar el archivo `.md` correspondiente en `docs/` (o crear uno nuevo)
-2. Agregar una seccion con este formato:
-
-```markdown
-## @action METHOD /ruta/del/endpoint
-
-Descripcion breve de que hace.
-
-### Flujo obligatorio
-
-Pasos de discovery, preguntas al usuario, ejecucion y verificacion.
-
-### Campos requeridos
-- `campo1` (tipo): Descripcion
-
-### Body tipico
-{...}
-
-### Consultas previas (via /np-lake y/o /np-api)
-- Descripcion: `np-lake "SELECT ..."` o `np-api fetch-api "/endpoint"`
-
-### Verificar resultado
-- Como verificar que la operacion fue exitosa
-- Errores comunes y como resolverlos
-
-### Ejemplo
-action-api.sh exec-api --method METHOD --data '{...}' "/endpoint"
-```
-
-El CLI detecta `## @action` como marcador y extrae la documentacion automaticamente.
-
----
-
-## Links a la UI de Nullplatform
+## UI links
 
 Base URL: `https://{org_slug}.app.nullplatform.io`
 
-El `org_slug` se obtiene de la organizacion (ej: `acme`). Los IDs se extraen del NRN.
+Get `org_slug` from the organization (e.g. `acme`). Take ids from the NRN.
 
-| Entidad | URL |
-|---------|-----|
-| Aplicacion | `/account/{account_id}/namespace/{namespace_id}/application/{app_id}` |
-| Servicios de una app | `.../application/{app_id}/service?services-tab=ownedByApp` |
-| Detalle de servicio | `.../application/{app_id}/service/{service_uuid}/details` |
-| Parametro | `.../application/{app_id}/parameter/{param_id}/edit` |
+| Entity | URL |
+|---|---|
+| Application | `/account/{account_id}/namespace/{namespace_id}/application/{app_id}` |
+| App services | `.../application/{app_id}/service?services-tab=ownedByApp` |
+| Service detail | `.../application/{app_id}/service/{service_uuid}/details` |
+| Parameter | `.../application/{app_id}/parameter/{param_id}/edit` |
 | Build | `.../application/{app_id}/build/{build_id}` |
 | Release | `.../application/{app_id}/release/{release_id}` |
 | Logs | `.../application/{app_id}/log` |
 | Performance | `.../application/{app_id}/performance` |
 
-Dado un NRN `organization=1:account=2:namespace=3:application=4`:
+Given NRN `organization=1:account=2:namespace=3:application=4`:
 → `https://acme.app.nullplatform.io/account/2/namespace/3/application/4`
 
-**Siempre incluir el link a la UI** cuando se muestre informacion de una entidad al usuario.
+**Always include the UI link** when showing an entity to the user.

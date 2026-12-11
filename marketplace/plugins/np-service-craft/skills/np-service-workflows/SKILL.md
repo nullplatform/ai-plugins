@@ -1,11 +1,46 @@
 ---
 name: np-service-workflows
-description: Use when writing or modifying nullplatform service workflows and scripts — workflow YAML structure, build_context scripts, do_tofu, entrypoints, write_outputs scripts, and execution conventions.
+description: "Use when writing or modifying nullplatform service workflows and scripts — workflow YAML structure, build_context scripts, do_tofu, entrypoints, write_outputs scripts, and execution conventions."
+mcp:
+  status: partial
+  ported_from: 13196ba
+  needs_cli:
+    - "save the workflow YAML and scripts into the service directory (local files)"
+    - "run them: np-agent, np service-action exec, np service workflow exec, tofu/terraform, cloud CLIs"
+    - "CI runs: np CLI install, np service-action exec, np service action update / np link action update --results (the job runs them, not the agent)"
+  drop: []
 ---
 
 # Nullplatform Service Scripts
 
+> **How this skill runs.** Every nullplatform call here is a tool of the nullplatform MCP server (`np_list`, `np_read`, `np_lake_query`, …). If you do not have those tools, the server is not connected: stop, tell the user this skill needs the nullplatform MCP server of their organization, and send them to [Connect an AI assistant to nullplatform](https://docs.nullplatform.com/docs/mcp-server), which gives their organization's URL and the steps for their assistant. Continue once the tools are there. A step marked `needs CLI` is one those tools cannot do. If it gives a command and you have a shell, run it; otherwise tell the user what the step says to do and continue with what they send back.
+
 Conventions for YAML workflows, build_context/do_tofu scripts, and service entrypoints.
+
+## What this server can do here
+
+The scripts below run on a host with `np-agent`, `np`, `tofu` and a shell. This agent has
+none of that: `needs CLI: local files, np-agent, np service workflow exec, tofu`. What it
+can do is **write the content** (YAML, `build_context`, `do_tofu`, `write_*_outputs`,
+`entrypoint`, handlers, HCL) and return it for the user to save and run, following the
+rules and templates here.
+
+To read the platform side before writing:
+
+- Service spec, its attributes and which have `export: true` (decides whether
+  `write_service_outputs` is needed): `np_read {entity: "service_specification", id: "<spec_id>"}`.
+- The spec's actions (create/update/delete/custom) and link specs:
+  `np_list {entity: "service_specification/action_specification", params: {serviceSpecificationId: "<spec_id>"}}`,
+  `np_list {entity: "service_specification/link_specification", params: {id: "<spec_id>"}}`
+  (`np_describe {entity}` gives the exact path params).
+- An existing service or link, to see real `attributes`: `np_read {entity: "service", id}`,
+  `np_read {entity: "link", id}`.
+- Payload shape of a call: `np_describe {entity, include_body_schema: true}`.
+
+The `np service patch` / `np link patch` calls inside `write_*_outputs` are part of the
+script the user runs locally; the agent does not execute them. Updating a service or link
+directly from here is `np_patch {entity: "service" | "link", id, body: {attributes: {…}}}`,
+a write that goes through only if this connection's token allows it, and only after confirming with the user.
 
 ## Critical Rules
 
@@ -103,7 +138,9 @@ Optional post-tofu step for services with export fields:
 ## Running in CI (github channel)
 
 The scripts above do not change. What changes is who sets the first three variables and how
-results go back:
+results go back. Everything here is for the user's job and workflow to run
+(`needs CLI: np CLI, np service-action exec`); the agent writes the content (workflow file,
+scripts) and returns it:
 
 - The job exports `NP_ACTION_CONTEXT` from the `workflow_dispatch` input and
   `NULLPLATFORM_API_KEY` from a secret, installs the np CLI, authenticates to the cloud, and
@@ -115,15 +152,16 @@ results go back:
   `np service action update --results '<json>'` for service actions,
   `np link action update --results '<json>'` for link actions. `write_service_outputs` /
   `write_link_outputs` already do this in agent mode; in a runner that calls `tofu` directly,
-  the runner has to.
+  the runner has to. (These are commands inside the scripts the user runs, not agent steps.)
 - Two handler styles are valid: this bundle's `entrypoint` → `np service workflow exec`
   (recommended, keeps every convention here), or a runner that resolves the module with
   `np service-action get-exec-path --lookup-by descend-by-action-and-link-slug` and runs
-  `tofu` itself. Read the client's workflow before choosing; it dictates the repository layout.
+  `tofu` itself. Read the client's workflow before choosing (ask the user for it; the agent
+  cannot read the repository); it dictates the repository layout.
 
 The channel, the payload shape and the workflow contract:
-`@${CLAUDE_PLUGIN_ROOT}/skills/np-notification-manager/docs/github-channel.md`.
+`np_skill_read {name: "np-notification-manager", path: "docs/github-channel.md"}`.
 
 For detailed patterns and templates, see:
 - `docs/build-context-patterns.md` — yaml_value, merge, provider profiles, permissions context
-- `docs/entrypoint-reference.md` — full entrypoint, handler, and output script templates
+- `docs/entrypoint-reference.md` — full entrypoint, handler, and output script templates (served from upstream; templates for the user to save)

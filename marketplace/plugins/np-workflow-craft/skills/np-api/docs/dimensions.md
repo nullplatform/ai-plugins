@@ -9,12 +9,13 @@ in a parent-child relationship (but can in siblings).
 
 They are used when creating scopes, services, deployments, and in approval policies.
 
-## @endpoint /dimension
+## @endpoint dimension (list)
 
-Lists dimensions available at an NRN, including dimensions inherited from upper levels.
+Lists dimensions available at an NRN, including dimensions inherited from upper levels. Tool:
+`np_list {entity: "dimension", filters: {nrn: "<nrn>"}}`.
 
 ### Parameters
-- `nrn` (query, required): URL-encoded NRN. Accepts any hierarchy level.
+- `nrn` (query, required): NRN at any hierarchy level.
   - Scans upward: returns dimensions of the specified NRN and all its parents
   - Supports wildcards: `account=*` to scan children
 
@@ -58,12 +59,7 @@ Lists dimensions available at an NRN, including dimensions inherited from upper 
 
 The `dimensions` field in scopes, services, links, approvals, and runtime configurations uses slugs:
 ```json
-{
-  "dimensions": {
-    "environment": "production",
-    "country": "argentina"
-  }
-}
+{"dimensions": {"environment": "production", "country": "argentina"}}
 ```
 Where `"environment"` is the dimension slug and `"production"` is the value slug.
 
@@ -75,116 +71,72 @@ Dimensions cascade downward in the NRN hierarchy:
 
 **Parent-child restriction**: The same dimension (same slug) cannot exist in both a parent NRN AND a child NRN. It can exist in siblings (e.g., two different accounts can have dimensions with the same slug).
 
-### Example
-```bash
-# Organization dimensions (highest level)
-np-api fetch-api "/dimension?nrn=organization%3D1"
-
-# Dimensions visible from an account (includes inherited from org)
-np-api fetch-api "/dimension?nrn=organization%3D1%3Aaccount%3D2"
-
-# Dimensions from all accounts (wildcard)
-np-api fetch-api "/dimension?nrn=organization%3D1%3Aaccount%3D*"
-
-# Only active dimensions with their values
-np-api fetch-api "/dimension?nrn=organization%3D1" | jq '[.results[] | {name: .slug, values: [.values[] | .slug]}]'
-```
+### Examples
+- Organization dimensions (highest level): `np_list {entity: "dimension", filters: {nrn: "organization=1"}}`
+- Visible from an account (includes inherited from org): `np_list {entity: "dimension", filters: {nrn: "organization=1:account=2"}}`
+- From all accounts (wildcard): `np_list {entity: "dimension", filters: {nrn: "organization=1:account=*"}}`
+- Slugs and their values only: from the result, take for each entry `slug` and `values[].slug`
 
 ### Notes
 - Dimensions are created at a specific NRN level, not necessarily at org level
 - Dimension values can have their own NRN (at a lower level than the dimension)
 - When creating a scope, `dimensions` values must match valid slugs from this endpoint
 - When creating a service, `dimensions` restrict which scopes can link to it
-- `ops` permissions are needed to create/modify dimensions
+- `ops` permissions are needed to create/modify dimensions (`np_create` / `np_patch` / `np_delete` on `dimension`; confirm with the user)
 - Be cautious when adding many dimensions: it increases the scope matrix complexity
 
 ---
 
-## @endpoint /dimension/{id}
+## @endpoint dimension (read)
 
-Gets detail of a specific dimension (without its values).
+Gets detail of a specific dimension (without its values). Tool: `np_read {entity: "dimension", id}`.
 
 ### Parameters
 - `id` (path, required): Numeric dimension ID
 
 ### Response
 ```json
-{
-  "id": 12345,
-  "name": "Environment",
-  "nrn": "organization=1",
-  "slug": "environment",
-  "status": "active",
-  "order": 1,
-  "created_at": "...",
-  "updated_at": "..."
-}
+{"id": 12345, "name": "Environment", "nrn": "organization=1", "slug": "environment",
+ "status": "active", "order": 1, "created_at": "...", "updated_at": "..."}
 ```
 
 ### Notes
-- Does not include dimension values (use `GET /dimension?nrn=...` to get values included)
+- Does not include dimension values (use the `dimension` list to get them included)
 - Useful to verify if a specific dimension exists
 
 ---
 
-## @endpoint /dimension/value
+## @endpoint dimension/value (list)
 
-Lists dimension values filtered by NRN.
+Lists dimension values. Tool: `np_list {entity: "dimension/value", filters: {dimension_id: "<id>", nrn: "<nrn>"}}`.
 
 ### Parameters
-- `nrn` (query, required): URL-encoded NRN. Supports wildcards.
+- `dimension_id` (query): the dimension. Without it the list is not narrowed to one dimension;
+  the `dimension` list above also embeds `values[]` per dimension.
+- `nrn` (query): NRN; supports wildcards.
 
 ### Response
 ```json
-{
-  "paging": {"total": 10, "offset": 0, "limit": 30},
-  "results": [
-    {
-      "id": 12349,
-      "name": "AR",
-      "slug": "argentina",
-      "nrn": "organization=1",
-      "status": "active",
-      "created_at": "...",
-      "updated_at": "..."
-    }
-  ]
-}
-```
-
-### Example
-```bash
-# Dimension values at organization level
-np-api fetch-api "/dimension/value?nrn=organization%3D1"
-
-# Values with wildcard (all accounts)
-np-api fetch-api "/dimension/value?nrn=organization%3D1%3Aaccount%3D*"
+{"paging": {"total": 10, "offset": 0, "limit": 30},
+ "results": [{"id": 12349, "name": "AR", "slug": "argentina", "nrn": "organization=1",
+              "status": "active", "created_at": "...", "updated_at": "..."}]}
 ```
 
 ### Notes
-- Useful when only values are needed without the parent dimension
+- Useful when only the values of one dimension are needed
 - Individual values can have their own NRN at a lower level than the dimension
 
 ---
 
-## @endpoint /dimension/value/{id}
+## @endpoint dimension/value (read)
 
-Gets detail of a specific dimension value.
-
-### Parameters
-- `id` (path, required): Numeric value ID
+Gets detail of a specific dimension value. Tool:
+`np_read {entity: "dimension/value", params: {dimensionId: "<dimension_id>", id: "<value_id>"}}`.
 
 ### Response
 ```json
-{
-  "id": 12349,
-  "name": "AR",
-  "slug": "argentina",
-  "nrn": "organization=1",
-  "status": "active",
-  "created_at": "...",
-  "updated_at": "..."
-}
+{"id": 12349, "name": "AR", "slug": "argentina", "nrn": "organization=1",
+ "status": "active", "created_at": "...", "updated_at": "..."}
 ```
 
 ### Notes

@@ -69,7 +69,7 @@ Create and manage applications.
 
 | Operation | Alternative |
 |-----------|-------------|
-| `application delete` | Use `DELETE /application/:id` via API |
+| `application delete` | No CLI command and no MCP tool: do it from the nullplatform UI |
 
 ## Gotchas
 

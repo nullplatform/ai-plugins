@@ -11,7 +11,7 @@ report is done.
 
 Run this BEFORE the query runs: a query can return perfect rows into a widget that will never render
 them. It needs nothing but the definition — no Lake, no token, no write — so run it **at design time
-too** (`SKILL.md` §4 / §5), before the first `POST`. Repeating it here against the persisted copy
+too** (`SKILL.md` §4 / §5), before the first `np_create`. Repeating it here against the persisted copy
 costs nothing and catches anything the write reshaped. For every entry in `queries`, check its
 `target` against `schema.properties`:
 
@@ -29,21 +29,19 @@ costs nothing and catches anything the write reshaped. For every entry in `queri
 - **Aliases match?** Each SQL alias equals the key its widget reads (`labelKey`/`valueKey`,
   `categoryKey`/`series[].dataKey`, or the column `accessor`).
 
-A failure here is a **✗**, exactly like a failing query — fix it and `PATCH` before reporting done.
+A failure here is a **✗**, exactly like a failing query — fix it and `np_patch` before reporting done.
 This check is free, catches the most common silent breakage, and no amount of query running can
 substitute for it.
 
 ## Procedure
 
-For each entry in the report's `queries`, take its `source` (the real `SELECT`, ending in
-`FORMAT JSON`) and run it through the sibling np-lake script twice — once with **every filter
-placeholder empty** (`--param x=`), once with the **filter defaults**:
+Re-fetch the report with `np_read {entity: "report", id}`. For each entry in its `queries`, take its
+`source` (the real `SELECT`, ending in `FORMAT JSON`) and run it with `np_lake_query` twice — once
+with **every filter placeholder empty**, once with the **filter defaults**:
 
-```bash
-# empty-param run — what the FE sends on first render
-${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh --format tsv --param days= --param environment= "<source>"
-# default run
-${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh --format tsv --param days=7 --param environment= "<source>"
+```
+np_lake_query {sql: "<source>", params: {days: "", environment: ""}}    // empty-param run — what the FE sends on first render
+np_lake_query {sql: "<source>", params: {days: "7", environment: ""}}   // default run
 ```
 
 Pass exactly the params each query declares (see its `params` map). Count the returned rows.
@@ -72,8 +70,8 @@ Query columns:
 - **✓ renders** — query returned rows.
 - **⚠ empty** — query ran but returned 0 rows (renders, but the widget is blank for those params).
 - **✗ binding** — the target is missing from the schema, or its shape does not match the widget. The
-  query works but the widget will render blank. Fix the schema and `PATCH`, then re-check.
-- **✗ error** — query failed. The dashboard is BROKEN in the UI. Fix the SQL and `PATCH` the report,
+  query works but the widget will render blank. Fix the schema and `np_patch`, then re-check.
+- **✗ error** — query failed. The dashboard is BROKEN in the UI. Fix the SQL and `np_patch` the report,
   then re-run this verification. Never leave a `✗` and call the report done.
 
 ## Empty / anomalous data guards
@@ -84,12 +82,12 @@ Using the preview numbers, narrate (do not block) in the final summary:
   data in the selected period, or the filters are too narrow." Suggest widening the period.
 - **Anomalous rate** (0% or 100% success, or total = 0): explain it with a quick drill so a genuine
   result is not mistaken for a bug. Example drill and phrasing: run
-  `SELECT status, count() c FROM core_entities_deployment FINAL WHERE _deleted = 0 AND created_at > now() - INTERVAL 7 DAY GROUP BY status ORDER BY c DESC FORMAT JSON`
+  `np_lake_query {sql: "SELECT status, count() c FROM core_entities_deployment FINAL WHERE _deleted = 0 AND created_at > now() - INTERVAL 7 DAY GROUP BY status ORDER BY c DESC FORMAT JSON"}`
   and report "this org's deployments in the window are mostly `cancelled`/`rolled_back`; the low
   success rate is real, not a report bug."
 
 ## Caveat
 
-`ch_query.sh` hits the same Customer Lake the FE proxy queries, so it is the closest faithful
+`np_lake_query` hits the same Customer Lake the FE proxy queries, so it is the closest faithful
 simulation available to the skill — state this when reporting the table. If the Lake is unreachable
-or the token is expired, say the render check was skipped and the dashboard is unverified.
+or the session is expired, say the render check was skipped and the dashboard is unverified.

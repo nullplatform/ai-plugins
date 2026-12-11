@@ -17,7 +17,7 @@ Without `filter {}`, current versions give a warning and future versions will gi
 
 ## Credentials for Local Testing
 
-Before running the agent locally with AWS services:
+Before running the agent locally with AWS services, the user runs (`needs CLI: aws`, the agent cannot run it):
 
 ```bash
 aws sso login --profile <name>
@@ -28,7 +28,7 @@ The profile is configured in `values.yaml` (`aws_profile`) and `build_context` e
 
 ## ARNs in Permissions
 
-Derive ARNs from names instead of reading them from `service.attributes`:
+Derive ARNs from names instead of reading them from `service.attributes`. This is script content the agent can write into `build_permissions_context` for the user:
 
 ```bash
 # S3 (deterministic):

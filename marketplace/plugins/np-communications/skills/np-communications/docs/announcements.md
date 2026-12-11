@@ -6,16 +6,15 @@ across the product, or both. On the wire it is a notification of `kind: "broadca
 
 Announcements always reach their audience: they are not in Inbox settings and cannot be muted. Once published,
 an announcement lands in every matching bell at once; closing it later hides it from new readers but not from
-whoever already got it. Confirm every create and every edit of a live announcement (SKILL.md "Confirm before any write").
+whoever already got it. Confirm every create and every edit of a live announcement (SKILL.md "Confirm before any
+write"). The write tools go through only if this connection's token allows them.
 
 In the dashboard only the **Admin** role manages announcements (Platform Settings > Communications >
 Announcements). Through the API, the permissions in SKILL.md apply.
 
 ## Create
 
-```
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --data @announcement.json "/communications/notification"
-```
+`np_create {entity: "communications/notification", body: <announcement>}` (confirm first):
 
 ```json
 {
@@ -38,13 +37,12 @@ ${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --
 ```
 
 `201` with the stored announcement (it has an `id`, a UUID), or `200` with the existing one when `key` was used
-before (so a script can re-run safely).
+before (so a retry is safe).
 
 ### Fields
 
-Ask with `AskUserQuestion` for what the user did not say: where it shows (Bell and banner, Bell only, Banner
-only), the severity, who sees it (Everyone, Recommended / some roles), and the schedule (Now until closed /
-scheduled window).
+Ask the user for what they did not say: where it shows (Bell and banner, Bell only, Banner only), the severity,
+who sees it (Everyone, Recommended / some roles), and the schedule (Now until closed / scheduled window).
 
 | Field | Rules |
 |-------|-------|
@@ -60,27 +58,24 @@ scheduled window).
 | `publish_at` / `expires_at` | Optional ISO 8601 UTC. Without `publish_at` it is published now; without `expires_at` it stays until closed. A banner disappears on its own when it expires. |
 | `cta` | Optional button, `label` up to 80: `{ "label", "kind": "link", "url" }`, or a guided tour `{ "label", "kind": "tour", "tour_id", "path", "nrn" }`. |
 | `key` | Optional, up to 200: makes the create idempotent (a second create with the same key answers the stored one, unchanged). |
-| `group_key` | Optional, up to 200: the thread it belongs to, so a later `POST /close` closes every open announcement of it at once (an incident and its updates). |
+| `group_key` | Optional, up to 200: the thread it belongs to, so a later close by `group_key` closes every open announcement of it at once (an incident and its updates). |
 | `status` | Optional `"open"` (default) or `"closed"` (created already closed: shows nobody anything). |
-| `places`, `media` | Optional, Slack only: `places` posts it to up to 10 Slack channels (`{ "channel": "slack", "destination": { "channel_id", "channel_name" } }`) and `media.slack` overrides the title/body there. It needs Slack enabled on the service (`GET /communications/delivery/capabilities` lists `slack`) and the organization's Slack app connected (`GET /communications/slack/status?nrn=organization=<id>`). `audience.grants` does **not** apply to places: everyone in the channel reads it, so warn the user when the announcement is for some roles only. Announcements are never emailed (`media.email` is accepted but unused). |
+| `places`, `media` | Optional, Slack only: `places` posts it to up to 10 Slack channels (`{ "channel": "slack", "destination": { "channel_id", "channel_name" } }`) and `media.slack` overrides the title/body there. It needs Slack enabled on the service and the organization's Slack app connected; this server cannot read either (the channel capabilities and the Slack installation status: gap), so ask the user to confirm in the dashboard. `audience.grants` does **not** apply to places: everyone in the channel reads it, so warn the user when the announcement is for some roles only. Announcements are never emailed (`media.email` is accepted but unused). |
 
 Never send `organization_id`, `publisher` or `created_by`: the service refuses them.
 
-To preview how it will render in each medium before publishing, `POST /communications/render` with
-`{ title, body, severity, cta, media }` answers what the bell, email and Slack would show (an announcement only uses the bell and Slack), and sends nothing (no
-confirmation needed; it takes `notification_center:inbox:read`).
+`needs CLI: previewing how it renders in the bell and Slack` — no tool here reaches
+it. Show the user the title/body text and let them check the dashboard's preview.
 
 Two live banners rotate every 10 seconds. Before publishing a banner, list what is live (below) and warn the user
 if another banner is already showing.
 
 ## List and read
 
-```
-/np-api fetch-api "/communications/notification/manage?kind=broadcast&limit=50&offset=0"
-/np-api fetch-api "/communications/notification/<id>"
-```
+- `np_list {entity: "communications/notification/manage", filters: {kind: "broadcast", limit: 50, offset: 0}}`
+- `np_read {entity: "communications/notification", id: "<id>"}`
 
-`/manage` lists everything the organization emitted, closed, scheduled and expired included, newest first:
+`manage` lists everything the organization emitted, closed, scheduled and expired included, newest first:
 `{ results, pagination: { offset, limit, total } }`, `limit` up to 100. Derive the state the dashboard shows:
 
 | State | Condition |
@@ -92,19 +87,23 @@ if another banner is already showing.
 
 ## Edit, close, reopen, delete
 
-| Goal | Request |
-|------|---------|
-| Edit (partial) | `PATCH /communications/notification/<id>` with any of `title`, `body`, `severity`, `category`, `cta`, `surfaces`, `audience`, `publish_at`, `expires_at`, `places`, `media`, `status` |
-| Close one | `PATCH /communications/notification/<id>` with `{ "status": "closed" }` |
-| Reopen one | `PATCH /communications/notification/<id>` with `{ "status": "open" }`; for an expired one also send a future `expires_at` (the dashboard does not offer this; through the API it works) |
-| Close a whole thread | `POST /communications/notification/close` with `{ "group_key": "<key>" }` → `{ closed: <n> }`. It closes **every** open notification of the organization with that key, personal notifications included, not only announcements: use a `group_key` no inbox rule uses. |
-| Delete | `DELETE /communications/notification/<id>` → `204` |
+All of these change real state: confirm first.
 
-`PATCH` replaces `places` and `media` whole (`null`, `[]` or `{}` clears them); when changing `surfaces` or
+| Goal | Call |
+|------|------|
+| Edit (partial) | `np_patch {entity: "communications/notification", id, body}` with any of `title`, `body`, `severity`, `category`, `cta`, `surfaces`, `audience`, `publish_at`, `expires_at`, `places`, `media`, `status` |
+| Close one | `np_patch {entity: "communications/notification", id, body: {status: "closed"}}` |
+| Reopen one | `np_patch {…, body: {status: "open"}}`; for an expired one also send a future `expires_at` (the dashboard does not offer this; through the API it works) |
+| Close a whole thread | `np_create {entity: "communications/notification/close", body: {group_key: "<key>"}}` → `{ closed: <n> }`. It closes **every** open notification of the organization with that key, personal notifications included, not only announcements: use a `group_key` no inbox rule uses. |
+| Delete | `np_delete {entity: "communications/notification", id}` → `204` |
+
+`np_patch` replaces `places` and `media` whole (`null`, `[]` or `{}` clears them); when changing `surfaces` or
 `audience`, send the full value too. `nrn` and `action` cannot change.
 Editing a live announcement changes what everyone sees in place; closing keeps it for whoever already has it;
 deleting removes it from everyone's bell and, with Slack on, deletes the Slack messages it posted. Prefer close.
-Confirm before `DELETE` and before `POST /close` (show how many open announcements share the `group_key` first).
+Confirm before the delete and before the close by `group_key` (show how many open announcements share the
+`group_key` first: `np_list {entity: "communications/notification/manage", filters: {kind: "broadcast"}}`, then
+count by `group_key` and `status: open`; personal notifications with that key also close, so list without `kind` too).
 
 ## CLI equivalents (for the user to run, when their CLI has `np communications`)
 

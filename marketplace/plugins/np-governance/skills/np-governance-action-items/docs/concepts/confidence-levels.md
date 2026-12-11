@@ -33,14 +33,11 @@ const confidenceLevels = {
   LOW: 0.50,
   UNCERTAIN: 0.30
 };
-
-await api.post(`/governance/action_item/${aiId}/suggestions`, {
-  created_by: 'agent:vuln-scanner',
-  owner: 'executor:pr-creator',
-  confidence: confidenceLevels.VERY_HIGH,
-  // ...
-});
 ```
+
+Al crear la suggestion, `confidence` lleva uno de esos valores (acá `VERY_HIGH`):
+
+`np_create {entity: "action_item/suggestions", id: <ai_id>, body: {created_by: "agent:vuln-scanner", owner: "executor:pr-creator", confidence: 0.95, ...}}`
 
 ## Anti-patterns
 

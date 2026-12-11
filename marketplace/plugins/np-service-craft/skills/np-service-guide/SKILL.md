@@ -1,41 +1,51 @@
 ---
 name: np-service-guide
 description: Use when the user asks about creating, understanding, or working with nullplatform services. This is the entry point for all service development tasks — it provides the architecture overview and routes to specialized skills for specs, scripts, terraform, and testing.
+mcp:
+  status: partial
+  ported_from: 13196ba
+  needs_cli:
+    - "git clone of the sample service repositories (github.com/nullplatform/<repo>)"
+    - "ls of the specs directory of a cloned sample repo"
+    - "local shell to run the agent, tofu and cloud CLIs when testing a service"
+  drop: []
 ---
 
 # Nullplatform Service Development Guide
 
-Entry point for developing nullplatform services. A **service** is a cloud resource (database, cache, storage, messaging, etc.) that is provisioned via terraform and connected to applications via links. Its actions are run either by a nullplatform **agent** (worker from a packaged image) or by the client's **CI** (a GitHub Actions workflow dispatched through a `github` notification channel) — the service code is the same in both; see `np-service-craft`, `docs/execution-modes.md`.
+> **How this skill runs.** Every nullplatform call here is a tool of the nullplatform MCP server (`np_list`, `np_read`, `np_lake_query`, …). If you do not have those tools, the server is not connected: stop, tell the user this skill needs the nullplatform MCP server of their organization, and send them to [Connect an AI assistant to nullplatform](https://docs.nullplatform.com/docs/mcp-server), which gives their organization's URL and the steps for their assistant. Continue once the tools are there. A step marked `needs CLI` is one those tools cannot do. If it gives a command and you have a shell, run it; otherwise tell the user what the step says to do and continue with what they send back.
+
+Entry point for developing nullplatform services. A **service** is a cloud resource (database, cache, storage, messaging, etc.) that is provisioned via terraform and connected to applications via links. Its actions are run either by a nullplatform **agent** (worker from a packaged image) or by the client's **CI** (a GitHub Actions workflow dispatched through a `github` notification channel) — the service code is the same in both; see `np_skill_read {name: "np-service-craft", path: "docs/execution-modes.md"}`.
 
 ## Critical Rules
 
-1. **ALWAYS invoke the specialized skill** before doing work in that area. This guide provides context; the specialized skills have detailed conventions.
-2. **ALWAYS review examples from the reference repository** before creating a new service (see Reference Repository section).
+1. **ALWAYS read the specialized skill** (`np_skill_read {name: "<skill>"}`) before doing work in that area. This guide provides context; the specialized skills have detailed conventions.
+2. **ALWAYS review examples from the reference repository** before creating a new service (see Reference Repositories section).
 3. **NEVER use `specification_schema`** as a top-level field in specs — always `attributes.schema`.
 4. **NEVER write scripts without `set -euo pipefail`** and error handling.
-5. **NEVER use `curl` against the API** — always `/np-api fetch-api`.
+5. **NEVER go around the API** — read nullplatform data with `np_list` / `np_read` (discover entities with `np_describe`), not with ad-hoc HTTP calls.
 
 ## Reference Repositories
 
 Each sample service lives in its own repo with independent versioning. **Choose from the docs
 table, not by crawling repos**: the **Samples** table of the docs' Sample services page already
 gives, per service, its name (with its platform), slug, category and `repo/path` (read it as the catalog explains:
-`${CLAUDE_PLUGIN_ROOT}/skills/np-rules/references/scopes-services-catalog.md`). Then clone only the repo that was picked:
+`np_skill_read {name: "np-rules", path: "references/scopes-services-catalog.md"}`). Then only the repo that was picked has to be read. This server has no git and cannot fetch GitHub:
 
-```bash
-# <repo> and <path> from the table row; <tag> resolved per the catalog (notes 3–3a)
-git clone --depth 1 --branch <tag> https://github.com/nullplatform/<repo>.git /tmp/np-<repo>-reference
-ls /tmp/np-<repo>-reference/<path>/specs      # path "." = specs at the repo root
-```
+- `needs CLI: git` — the user runs `git clone --depth 1 --branch <tag> https://github.com/nullplatform/<repo>.git` (`<repo>` and `<path>` from the table row; `<tag>` resolved per the catalog, notes 3–3a) and pastes or shares the files the agent needs.
+- `needs CLI: ls` — the specs are in `<path>/specs` of the clone (path `.` = specs at the repo root).
 
 > A repo can hold more than one service (`services-postgresql-rds` has the server and the
 > database): the table lists each one as its own row with its own path.
 
 Do not hardcode the repo structure — always explore dynamically because it can change.
 
+To see what already exists in the organization (not in the reference repos), read it from the API:
+`np_list {entity: "service_specification"}` for specs and `np_list {entity: "service"}` for instances (confirm the exact filters with `np_describe {entity: "service_specification"}`).
+
 ## Routing Table
 
-| Task | Skill |
+| Task | Skill (`np_skill_read {name}`) |
 |------|-------|
 | Create/list/register/test services (full cycle) | `np-service-craft` |
 | Register or test a service run by GitHub Actions (CI mode) | `np-service-craft` (`register-service-ci.md`) + `np-notification-manager` (github channel) |
@@ -70,6 +80,8 @@ Do not hardcode the repo structure — always explore dynamically because it can
 
 ## Service Structure
 
+The agent can write these files as content for the user to save; it cannot create them on disk (`needs CLI: local files`).
+
 ```
 services/<service-name>/
 +-- specs/
@@ -103,7 +115,7 @@ services/<service-name>/
 ```
 Who runs the actions? ──Agent──> image + package + agent channel  (np-package-builder, np-agent-local-setup)
   │                    ──CI────> client workflow + github channel (np-notification-manager, register-service-ci.md)
-  │   (look at /controlplane/agent and the NRN's channels before asking)
+  │   (look at np_list {entity: "controlplane/agent"} and the NRN's channels before asking)
   ▼
 Has terraform provider? ──Yes──> Terraform-based service
   │                                (deployment/ with main.tf)
@@ -121,5 +133,5 @@ Existing resource? ──Yes──> Import service
 
 Load only when relevant to the service's provider:
 
-- AWS: see `docs/gotchas-aws.md`
-- Azure: see `docs/gotchas-azure.md`
+- AWS: `np_skill_read {name: "np-service-guide", path: "docs/gotchas-aws.md"}`
+- Azure: `np_skill_read {name: "np-service-guide", path: "docs/gotchas-azure.md"}`

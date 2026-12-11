@@ -67,6 +67,6 @@ Create and manage assets (build artifacts for deployment).
 
 | Operation | Alternative |
 |-----------|-------------|
-| `asset patch` | Use `PATCH /asset/:id` via API |
-| `asset replace` | Use `PUT /asset/:id` via API |
-| `asset update` | Use `PUT /asset/:id` via API |
+| `asset patch` | Use `np_patch {entity: "asset", id, body}` |
+| `asset replace` | Use `np_patch {entity: "asset", id, body}`: it merges (an asset has no replace operation) |
+| `asset update` | Use `np_patch {entity: "asset", id, body}`: it merges (an asset has no replace operation) |

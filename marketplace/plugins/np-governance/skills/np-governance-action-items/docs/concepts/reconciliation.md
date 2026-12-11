@@ -1,32 +1,32 @@
 # Reconciliation Pattern
 
-Un agente maduro no solo crea action items, sino que **reconcilia** su estado con la realidad cada vez que escanea. La reconciliación es el ciclo: detect → create new → close obsolete.
+A mature agent does not only create action items: it **reconciles** their state with reality on every scan. Reconciliation is the cycle: detect → create new → close obsolete.
 
-## Concepto
+## Concept
 
 ```
-Cada run del agente:
-  1. Escanea y obtiene LISTA ACTUAL de problemas
-  2. Lista action items existentes creados por el agente (open + deferred + pending_*)
-  3. Compara por metadata key (idempotency key)
-  4. Decisiones:
-     - Problemas NUEVOS sin action item → crear
-     - Problemas existentes con action item → noop (o agregar comment si cambió algo)
-     - Action items SIN problema actual → cerrar automáticamente (con comment)
+Each agent run:
+  1. Scan and get the CURRENT LIST of problems
+  2. List the action items the agent already created (open + deferred + pending_*)
+  3. Compare by metadata key (idempotency key)
+  4. Decisions:
+     - NEW problems without an action item → create
+     - Existing problems with an action item → noop (or add a comment if something changed)
+     - Action items WITHOUT a current problem → close automatically (with a comment)
 ```
 
-## Reglas de seguridad (CRITICAL)
+## Safety rules (CRITICAL)
 
-| Regla | Justificación |
-|-------|---------------|
-| **Solo cerrar items del propio agente** | Filtrar `created_by=agent:my-agent` antes de auto-cerrar. Nunca tocar items creados por humanos u otros agentes |
-| **Respetar items `deferred`** | Si un humano difirió, no cerrar aunque el problema ya no exista. Opcional: agregar comment "no longer detected" |
-| **No tocar items en `pending_*`** | Esos están en flujo de aprobación humana |
-| **Siempre comentar antes de cerrar** | Agregar un comment explicando por qué se cerró (idempotency key, scan time, agente). Deja traceability |
-| **No reabrir items cerrados** | Si un problema reaparece después de cerrado, crear UN NUEVO action item. Mantiene history limpia |
-| **Frecuencia atada al scan** | Reconciliar en cada run del agente, no en un job separado |
+| Rule | Rationale |
+|------|-----------|
+| **Only close the agent's own items** | Filter `created_by=agent:my-agent` before auto-closing. Never touch items created by humans or other agents |
+| **Respect `deferred` items** | If a human deferred it, do not close even if the problem no longer exists. Optional: add a "no longer detected" comment |
+| **Do not touch `pending_*` items** | They are in the human approval flow |
+| **Always comment before closing** | Add a comment explaining why it was closed (idempotency key, scan time, agent). Leaves traceability |
+| **Do not reopen closed items** | If a problem reappears after being closed, create A NEW action item. Keeps history clean |
+| **Frequency tied to the scan** | Reconcile on every agent run, not in a separate job |
 
-## Ejemplo de pseudocódigo
+## Pseudocode example
 
 ```python
 def reconcile(nrn, agent_id, current_problems, metadata_match_key):
@@ -65,20 +65,16 @@ def reconcile(nrn, agent_id, current_problems, metadata_match_key):
     return results
 ```
 
-## Script bash equivalente
+## How to run it here
 
-El script `reconcile_action_items.sh` implementa este algoritmo:
+There is no orchestrator script. The agent runs the algorithm with the tools, as described step by step in `operations/reconciliation-howto.md`:
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/reconcile_action_items.sh \
-  --nrn "organization=1" \
-  --agent-id "agent:vuln-scanner" \
-  --metadata-key "cve_id" \
-  --problems-file ./current_vulns.json \
-  --dry-run
-```
+- fetch: `np_list {entity: "action_item", filters: {nrn, created_by, status_not_in: "resolved,rejected,closed", limit: 100}}` (with `offset` paging);
+- create: `np_create {entity: "action_item", body}`;
+- comment: `np_create {entity: "action_item/comments", id, body: {content}}`;
+- close: `np_create {entity: "action_item/close", id, body: {reason}}`.
 
-`current_vulns.json` debe ser un array JSON donde cada objeto contiene al menos el `metadata-key` especificado:
+The current problems come from the user as pasted JSON (needs CLI: reading a local file is not possible). Each object holds at least the `metadata-key` field:
 
 ```json
 [
@@ -101,7 +97,7 @@ ${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/reconcile_action
 ]
 ```
 
-Output del script (summary JSON a stdout; las acciones se loguean a stderr):
+The summary the agent reports:
 
 ```json
 {
@@ -117,12 +113,12 @@ Output del script (summary JSON a stdout; las acciones se loguean a stderr):
 }
 ```
 
-`created` = problemas nuevos creados; `closed` = items en `open` auto-cerrados porque su problema ya no se detecta; `unchanged` = items cuyo problema sigue presente; `skipped` = items obsoletos en `deferred` / `pending_*` que se respetaron sin tocar.
+`created` = new problems created; `closed` = `open` items auto-closed because their problem is no longer detected; `unchanged` = items whose problem is still present; `skipped` = obsolete `deferred` / `pending_*` items that were respected without touching.
 
-`--dry-run` imprime el plan sin ejecutar ningún POST/PATCH.
+A dry run shows the plan without executing any create or close. Confirm with the user before the real one (creates and closes are writes and need this connection's token to allow them).
 
-## Cuando NO usar reconciliation
+## When NOT to use reconciliation
 
-- Cuando el problema es **transitorio** (ej: alertas de monitoring que se auto-resuelven en segundos). Mejor manejar con TTL.
-- Cuando es difícil saber si "no se detectó" significa "no existe" o "el scan falló". En ese caso, NO auto-cerrar — solo crear nuevos.
-- Cuando hay multiple agentes con el mismo `metadata.<key>` pero distinto `created_by`. Cada uno solo cierra los suyos.
+- When the problem is **transient** (e.g. monitoring alerts that self-resolve in seconds). Better handled with a TTL.
+- When it is hard to know whether "not detected" means "does not exist" or "the scan failed". Then do NOT auto-close: only create new ones.
+- When several agents share the same `metadata.<key>` but a different `created_by`. Each closes only its own.

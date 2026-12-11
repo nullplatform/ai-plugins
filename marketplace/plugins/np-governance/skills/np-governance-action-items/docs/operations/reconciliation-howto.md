@@ -1,18 +1,18 @@
 # Reconciliation Howto
 
-Cómo usar el script `reconcile_action_items.sh` y los patrones detrás.
+How to reconcile action items with the current scan, using the `np_*` tools. There is no orchestrator script here: the agent runs the algorithm below. Creates and closes are writes: they need this connection's token to allow them, and the agent shows the plan and confirms with the user before executing.
 
-## Concepto
+## Concept
 
-Ver `concepts/reconciliation.md` para el background completo. Resumen: cada vez que un agente escanea, debe (1) crear items para problemas nuevos y (2) auto-cerrar items que ya no aplican.
+See `concepts/reconciliation.md` for the background. Summary: every time an agent scans, it must (1) create items for new problems and (2) auto-close items that no longer apply.
 
 ## Input format
 
-`reconcile_action_items.sh` recibe un archivo JSON con la lista de problemas detectados en el scan actual. Cada objeto debe tener al menos:
+The current list of problems from the scan, as JSON the user pastes in the conversation (needs CLI: a local file is not readable). Each object needs at least:
 
-1. El campo identificado por `--metadata-key` (al nivel raíz o dentro de `metadata`)
-2. Los campos para crear el action item: `title`, `priority`, `category_slug` o `category_id`, `metadata`
-3. Otros campos opcionales: `description`, `value`, `affected_resources`, `references`, `labels`
+1. The field identified by the metadata key (at the root or inside `metadata`)
+2. The fields to create the action item: `title`, `priority`, `category_slug` or `category_id`, `metadata`
+3. Optional: `description`, `value`, `affected_resources`, `references`, `labels`
 
 ```json
 [
@@ -33,50 +33,43 @@ Ver `concepts/reconciliation.md` para el background completo. Resumen: cada vez 
     "affected_resources": [
       {"type": "application", "name": "payment-service"}
     ]
-  },
-  {
-    "cve_id": "CVE-2024-5678",
-    "title": "High: express CVE-2024-5678",
-    ...
   }
 ]
 ```
 
-## Invocación
+## Parameters
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/reconcile_action_items.sh \
-  --nrn "organization=1:account=2" \
-  --agent-id "agent:vuln-scanner" \
-  --metadata-key "cve_id" \
-  --problems-file ./current_vulns.json \
-  [--dry-run]
-```
-
-| Flag | Required | Description |
+| Parameter | Required | Description |
 |------|----------|-------------|
-| `--nrn` | Yes | NRN scope donde reconciliar |
-| `--agent-id` | Yes | Filtro de `created_by`. Solo cierra items de este agente |
-| `--metadata-key` | Yes | Campo de metadata usado como identidad única (ej `cve_id`, `resource_arn`) |
-| `--problems-file` | Yes | Path al JSON con la lista actual de problemas |
-| `--dry-run` | No | Imprime el plan sin ejecutar POST/PATCH |
+| `nrn` | Yes | NRN scope to reconcile |
+| `agent_id` | Yes | `created_by` filter. Only closes items of this agent |
+| `metadata_key` | Yes | Metadata field used as unique identity (e.g. `cve_id`, `resource_arn`) |
+| problems | Yes | The current problem list (JSON above) |
+| dry run | No | Print the plan without executing the creates/closes |
 
-### Permisos e identidad
+### Permissions and identity
 
-- **Permisos**: el auto-cierre usa `close_action_item.sh`, que requiere el claim `governance:action_item:close` (además de `:create`, `:list`, `:read` y `:update` para crear, listar y comentar). Ver `concepts/permissions-matrix.md`.
-- **Identidad**: la API resuelve la identidad del actor a partir del token. En el create, `--created-by` (que el reconciler fija al `--agent-id`) solo se honra para llamadores con derechos de delegación; en el auto-close no hay override de actor posible (ese endpoint no tiene canal de actor). El `created_by` con el que quedan los items creados debe coincidir con el `--agent-id` usado para filtrar en el próximo run. Si el token del agente **no** tiene delegación, los items quedan atribuidos a la identidad del token y el filtro `created_by=<agent-id>` no los va a encontrar en el siguiente run (y el reconciler recrearía duplicados). Recomendación práctica: usar como `--agent-id` la misma identidad del token, o correr con delegación.
+- **Permissions**: the auto-close uses the `close` action, which needs `governance:action_item:close` (plus `:create`, `:list`, `:read` and `:update` to create, list and comment). See `concepts/permissions-matrix.md`.
+- **Identity**: the API resolves the actor from the token. On create, `created_by` (set to `agent_id`) is only honored for callers with delegation rights; on auto-close there is no actor override. The `created_by` the created items end up with must match the `agent_id` used to filter on the next run. If the agent's token has **no** delegation, items are attributed to the token identity and the `created_by=<agent_id>` filter will not find them on the next run (and the reconciler would recreate duplicates). In practice: use the token's own identity as `agent_id`, or run with delegation.
 
-## Output
+## Algorithm
 
-El script imprime un summary JSON a stdout (las acciones se loguean a stderr):
+1. Build `currentByKey = {metadata_key_value: problem}` from the problems.
+2. Fetch the agent's live items: `np_list {entity: "action_item", filters: {nrn, created_by: <agent_id>, status_not_in: "resolved,rejected,closed", limit: 100}}`, paging with `offset` until `pagination.total` is covered. (The list cannot filter several statuses positively; the live set is everything but the terminal states.)
+3. Build `existingByKey = {item.metadata[key]: item}` from the result.
+4. Diff:
+   - **Create**: keys in `currentByKey` not in `existingByKey` → `np_create {entity: "action_item", body: {nrn, created_by: <agent_id>, ...problem}}` for each.
+   - **Close**: keys in `existingByKey` not in `currentByKey`, only when the item's `status` is `open`:
+     - `np_create {entity: "action_item/comments", id, body: {content: "Auto-closed: <key>=<value> no longer detected by <agent_id>"}}`
+     - `np_create {entity: "action_item/close", id, body: {reason: "Resource no longer present in latest scan; auto-closed by reconciliation"}}`
+   - **Unchanged**: in both.
+   - **Skipped**: obsolete items in `deferred` or `pending_*` (NOT closed; only reported).
+5. Report a summary:
 
 ```json
 {
   "dry_run": false,
-  "scan": {
-    "current_problems": 7,
-    "existing_items": 6
-  },
+  "scan": {"current_problems": 7, "existing_items": 6},
   "created": 2,
   "closed": 1,
   "unchanged": 5,
@@ -84,28 +77,14 @@ El script imprime un summary JSON a stdout (las acciones se loguean a stderr):
 }
 ```
 
-- `created`: problemas nuevos sin item existente → se crearon.
-- `closed`: items en `open` cuyo problema ya no se detecta → se auto-cerraron.
-- `unchanged`: items cuyo problema sigue presente → sin cambios.
-- `skipped`: items obsoletos en `deferred` / `pending_*` → se respetaron sin tocar (solo se loguean).
+- `created`: new problems without an item → created.
+- `closed`: `open` items whose problem is no longer detected → auto-closed.
+- `unchanged`: items whose problem is still present.
+- `skipped`: obsolete `deferred` / `pending_*` items → respected, only listed.
 
-## Algoritmo (interno)
+## Dry run
 
-1. Lee `--problems-file` y construye `currentByKey = {metadata_key_value: problem}`
-2. `GET /governance/action_item?nrn=...&created_by=<agent>&status[]=open&status[]=deferred&status[]=pending_*` (paginado)
-3. Construye `existingByKey = {item.metadata[key]: item}`
-4. Diff:
-   - **Created**: `currentByKey.keys() - existingByKey.keys()` → `create_action_item.sh` para cada uno
-   - **Closed**: `existingByKey.keys() - currentByKey.keys()`, filtrando solo los `status==open`:
-     - Llama `add_comment.sh` con la explicación del auto-cierre
-     - Llama `close_action_item.sh` con `--reason "Resource no longer present in latest scan; auto-closed by reconciliation"`
-   - **Unchanged**: en ambos
-   - **Skipped**: items en `deferred` o `pending_*` que ya no tienen problema actual (NO se cierran, solo se loguean)
-5. Imprime el reporte JSON
-
-## Dry-run
-
-`--dry-run` no llama ningún POST/PATCH. Loguea a stderr las acciones que **se ejecutarían** y emite el summary JSON con `"dry_run": true`:
+Do steps 1-4 without writing, and list what **would** happen:
 
 ```
 WOULD CREATE: CVE-2024-1234 (Critical: lodash...)
@@ -114,45 +93,17 @@ WOULD CLOSE: ai_old (key cve_id=CVE-2023-9999 no longer detected)
 WOULD SKIP: ai_def (status=deferred, respecting human decision)
 ```
 
-Recomendado correr con `--dry-run` la primera vez para verificar el comportamiento antes de ejecutar real.
+Recommended the first time, to verify the behavior before executing for real. After the user confirms, execute.
 
-## Cuándo NO usar reconciliation
+## When NOT to use reconciliation
 
-- **Problemas transitorios**: alertas que se auto-resuelven en segundos. Mejor con TTL.
-- **Detección no determinística**: si el scan puede fallar y "no detectar" no significa "no existe", NO auto-cerrar. Solo crear nuevos.
-- **Items compartidos entre agentes**: cada agente solo cierra los suyos (filtrado por `created_by`).
+- **Transient problems**: alerts that self-resolve in seconds. Better with a TTL.
+- **Non-deterministic detection**: if the scan can fail and "not detected" does not mean "does not exist", do NOT auto-close. Only create new ones.
+- **Items shared between agents**: each agent only closes its own (filter by `created_by`).
 
-## Ejemplo end-to-end
+## End-to-end example
 
-```bash
-#!/bin/bash
-set -e
-NRN="organization=1:account=2"
-AGENT_ID="agent:vuln-scanner"
-SCRIPTS="${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts"
-
-# 1. Setup category (idempotent)
-"$SCRIPTS/ensure_category.sh" \
-  --nrn "$NRN" --slug "security-vulnerability" \
-  --name "Security Vulnerability" --color "#DC2626" --icon "shield" \
-  --unit-name "Risk Score" --unit-symbol "R" \
-  --config '{"max_deferral_days":90}' > /dev/null
-
-# 2. Run scanner (your custom logic)
-my-vuln-scanner --output ./current_vulns.json
-
-# 3. Reconcile (dry-run first to validate)
-"$SCRIPTS/reconcile_action_items.sh" \
-  --nrn "$NRN" \
-  --agent-id "$AGENT_ID" \
-  --metadata-key cve_id \
-  --problems-file ./current_vulns.json \
-  --dry-run
-
-# 4. If looks good, execute for real
-"$SCRIPTS/reconcile_action_items.sh" \
-  --nrn "$NRN" \
-  --agent-id "$AGENT_ID" \
-  --metadata-key cve_id \
-  --problems-file ./current_vulns.json
-```
+1. Ensure the category (idempotent; see `categories-crud.md`): `{nrn: "organization=1:account=2", name: "Security Vulnerability", color: "#DC2626", icon: "shield", unit_name: "Risk Score", unit_symbol: "R", config: {max_deferral_days: 90}}`.
+2. Run the scanner (needs CLI: your own scanner runs outside this server) and hand the problems JSON to the agent.
+3. Reconcile as a dry run and show the plan.
+4. If it looks right and the user confirms, execute the creates and closes.

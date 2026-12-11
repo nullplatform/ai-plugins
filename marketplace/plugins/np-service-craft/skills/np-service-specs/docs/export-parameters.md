@@ -5,9 +5,9 @@ When a link is activated, NP reads the `attributes` of the service and link, and
 ## How It Works
 
 1. **Service spec** defines output fields with `"export": true` (e.g., `bucket_arn`, `bucket_region`)
-2. **Create/update workflow** executes `write_service_outputs` post-tofu → updates `service.attributes` via `np service patch`
+2. **Create/update workflow** executes `write_service_outputs` post-tofu → updates `service.attributes` (a patch on the service; `needs CLI`: it runs in the workflow, not from this agent)
 3. **Link spec** defines credential fields with `"export": true` or `"export": {"type": "environment_variable", "secret": true}`
-4. **Link workflow** executes `write_link_outputs` post-tofu → updates `link.attributes` via `np link patch`
+4. **Link workflow** executes `write_link_outputs` post-tofu → updates `link.attributes` (a patch on the link; same `needs CLI`)
 5. **When the link activates**, NP combines the exported attributes and creates parameters in the app
 
 ## Env Var Naming
@@ -30,16 +30,6 @@ Pattern: `{LINK_SLUG_UPPER}_{ATTRIBUTE_NAME_UPPER}`
 
 ## E2E Verification
 
-```bash
-# 1. Verify service attributes (post create)
-/np-api fetch-api "/service/<service_id>"
-# .attributes should contain output fields (bucket_arn, etc)
-
-# 2. Verify link attributes (post link)
-/np-api fetch-api "/link/<link_id>"
-# .attributes should contain credentials
-# Fields with export:{secret:true} appear as null (normal)
-
-# 3. Verify parameters in the app
-# UI: App → Parameters → search for env vars with pattern {LINK_SLUG_UPPER}_{FIELD_UPPER}
-```
+1. Verify service attributes (post create): `np_read {entity: "service", id: "<service_id>"}`. From the result, `attributes` should contain the output fields (`bucket_arn`, etc).
+2. Verify link attributes (post link): `np_read {entity: "link", id: "<link_id>"}`. `attributes` should contain the credentials; fields with `export: {secret: true}` appear as null (normal).
+3. Verify parameters in the app: `np_list {entity: "parameter", filters: {...}}` (`np_describe {entity: "parameter"}` lists the filters, e.g. the application), or in the UI: App → Parameters. Look for env vars with pattern `{LINK_SLUG_UPPER}_{FIELD_UPPER}`.

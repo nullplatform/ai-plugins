@@ -36,7 +36,7 @@ to its children (all of them, or any when it declares `aggregation: any`).
 
 A term is `<item_id>.<accessor>`, with the accessor one of `passed`, `failed`, `in_progress`, `skipped`, `cancelled`,
 `timed_out`. The operators are `AND`, `OR`, `NOT` (any case) and parentheses. The words `and`, `or`, `not`, `true` and `false`
-cannot be item ids: see "Keys every item takes" in `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md`.
+cannot be item ids: see "Keys every item takes" in `docs/concepts/item-types.md`.
 
 Reading `derived_expression` on a created specification is the quickest check that it enforces what you meant.
 
@@ -82,7 +82,7 @@ With `type: expression`:
   declare `visibility: hidden`.
 
 The warning is not an error: the specification saves and the warning rides back in `warnings[]` on that create or update (see
-`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/specifications-crud.md`). Which overrides take part at all (top level only) is in "Behaviors" in `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md`.
+`docs/operations/specifications-crud.md`). Which overrides take part at all (top level only) is in "Behaviors" in `docs/concepts/item-types.md`.
 
 ## Outcomes
 
@@ -121,8 +121,8 @@ entries' reasons.
 | `short_circuit` | Rare: the best and the worst case agreed before the items settled, and no other reason applies. The outcome is `approve` or `fail` |
 | `vacuous` | The expression is `true`: nothing to check |
 | `vacuous_not_applicable` | Every item the expression references does not apply |
-| `child_denied` | A deployment group whose child approval was already denied: see `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/modes.md` |
-| `requested_manual_review` | The run failed and went to manual review: see `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/modes.md` |
+| `child_denied` | A deployment group whose child approval was already denied: see `docs/concepts/modes.md` |
+| `requested_manual_review` | The run failed and went to manual review: see `docs/concepts/modes.md` |
 | `expired` | The run expired |
 | `aggregation_parse_error: …` | The expression did not parse |
 | `approval_cancelled` | `cancelled`: the request was cancelled while the run was open; a run that had already resolved keeps its outcome |
@@ -134,7 +134,7 @@ Two outcomes bypass aggregation:
   (`superseded_by_aggregator`).
 - `expired`: the action's `time_to_reply`, counted from the run's start, ran out before the run settled. The run's
   `final_outcome: expired` can show up later than the request's own `expired`, which reads from its `expires_at`;
-  `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/request-lifecycle.md` has what expiry does to the request.
+  `docs/operations/request-lifecycle.md` has what expiry does to the request.
 
 A composite run (a deployment group gated by different checklist actions) aggregates each entry on its own and then combines
-them: see `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/modes.md`.
+them: see `docs/concepts/modes.md`.

@@ -3,8 +3,8 @@
 ## Diagram
 
 ```
-UI/API creates link: POST /link -> status: pending
-  -> UI/API creates action instance: POST /link/{id}/action
+UI/API creates link: np_create {entity: "link"} -> status: pending
+  -> UI/API creates action instance: np_create {entity: "link/action"}
   -> Service API -> SNS/SQS -> Lambda -> Notification API -> agents-api -> agent
   -> np-agent: entrypoint detects IS_LINK_ACTION=true, ACTION_SOURCE=link
   -> handler "link" maps create->link, update->link-update, delete->unlink
@@ -19,21 +19,14 @@ UI/API creates link: POST /link -> status: pending
 
 `use_default_actions: true` creates action **specifications** (templates), NOT instances.
 
-The UI creates action instances automatically when a user clicks "Create Link". But when testing via API, you must create them manually:
+The UI creates action instances automatically when a user clicks "Create Link". But when testing via API, you must create them manually (writes need this connection's token to allow them; confirm with the user first):
 
-```bash
-# 1. Find action specifications for the link spec
-/np-api fetch-api "/action_specification?link_specification_id=<link_spec_id>"
+1. Find action specifications for the link spec:
+   `np_list {entity: "action_specification", filters: {link_specification_id: "<link_spec_id>"}}`
+2. Create the action instance (find the "create" spec in the result):
+   `np_create {entity: "link/action", params: {linkId: "<link_id>"}, body: {specification_id: "<create_action_spec_id>"}}`
 
-# 2. Create action instance (find the "create" spec)
-TOKEN=$(cat np-api-skill.key)
-curl -s -X POST "https://api.nullplatform.com/link/<link_id>/action" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"specification_id": "<create_action_spec_id>"}'
-```
-
-Same pattern for services: `POST /service/{id}/action`.
+Same pattern for services: `np_create {entity: "service/action", params: {serviceId: "<service_id>"}, body: {specification_id: "<spec_id>"}}`.
 
 ## Service vs Link Comparison
 
@@ -47,15 +40,15 @@ Same pattern for services: `POST /service/{id}/action`.
 
 ## Permissions Patterns
 
+These are patterns for the scripts of the service (they run on the agent, not here). The agent writes them into the files it returns to the user.
+
 ### Derive names from $CONTEXT — no API calls
 
 The `$LINK` object contains scope slug, app slug, and entity attributes. Use them to build deterministic names without calling the API:
 
-```bash
-SCOPE_SLUG=$(echo "$LINK" | jq -r '.scope.slug // ""')
-APP_SLUG=$(echo "$LINK" | jq -r '.entity.slug // ""')
-APP_NRN=$(echo "$LINK" | jq -r '.entity.nrn // ""')
-```
+- `SCOPE_SLUG` = `$LINK.scope.slug` (default `""`)
+- `APP_SLUG` = `$LINK.entity.slug` (default `""`)
+- `APP_NRN` = `$LINK.entity.nrn` (default `""`)
 
 Build resource names from these fields — **always use `sanitize_name()`** to truncate (see `np-service-workflows` docs/build-context-patterns.md):
 ```bash
@@ -66,12 +59,7 @@ BUCKET_ARN="arn:aws:s3:::${BUCKET_NAME}"  # ARN from name, not from .service.att
 
 ### app_role_name fallback (from $LINK, not API)
 
-```bash
-APP_ROLE_NAME=$(echo "$LINK" | jq -r '.entity.attributes.role_name // .scope.attributes.role_name // ""')
-if [ -z "$APP_ROLE_NAME" ]; then
-  APP_ROLE_NAME=$(yaml_value "app_role_name" "" "$VALUES")
-fi
-```
+`APP_ROLE_NAME` = `$LINK.entity.attributes.role_name`, else `$LINK.scope.attributes.role_name`, else `""`. If still empty, read `app_role_name` from `values.yaml` with `yaml_value "app_role_name" "" "$VALUES"`.
 
 Make optional in terraform: `count = var.app_role_name != "" ? 1 : 0`
 
@@ -84,13 +72,7 @@ TOFU_INIT_VARIABLES="-backend-config=key=services/${SERVICE_NAME}/links/${LINK_I
 
 ## Link Attributes vs Parameters
 
-On first link action, `.link.attributes` may be empty. User-chosen values (e.g., `accessLevel`) come in `.parameters`:
-```bash
-LINK_ACCESS_LEVEL=$(echo "$LINK" | jq -r '.attributes.accessLevel // "read-write"')
-if [ "$LINK_ACCESS_LEVEL" = "read-write" ]; then
-  LINK_ACCESS_LEVEL=$(echo "$CONTEXT" | jq -r '.parameters.accessLevel // "read-write"')
-fi
-```
+On first link action, `.link.attributes` may be empty. User-chosen values (e.g., `accessLevel`) come in `.parameters`: take `$LINK.attributes.accessLevel` (default `read-write`); if it is `read-write`, take `$CONTEXT.parameters.accessLevel` (default `read-write`) instead.
 
 ## Export of Credentials
 

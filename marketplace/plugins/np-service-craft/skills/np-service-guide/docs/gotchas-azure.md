@@ -2,7 +2,7 @@
 
 ## Credentials for Local Testing
 
-Before running the agent locally with Azure services:
+Before running the agent locally with Azure services, the user runs (`needs CLI: az`, the agent cannot run it):
 
 ```bash
 az login

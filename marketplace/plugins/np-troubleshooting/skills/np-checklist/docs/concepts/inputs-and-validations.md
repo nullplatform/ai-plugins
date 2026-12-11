@@ -4,7 +4,7 @@ A manual item can declare `inputs` (what the person fills in) and `validations` 
 counts, and who may give it). Both live in the specification definition and are snapshotted into the run with it.
 
 Read this before writing a manual item that has either, or before telling a person why an answer was refused. Answering
-an item (the call, the errors, "Can I answer?") is `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/manual-approvals.md`.
+an item (the call, the errors, "Can I answer?") is `docs/operations/manual-approvals.md`.
 
 ## Who answers a manual item
 
@@ -126,7 +126,7 @@ against a different document:
 | `inputs.*` | The values being submitted |
 | `actor.*` | The person answering (above) |
 | `approval.*` | `requested_by` (the requester's user id), `nrn`, `action` |
-| `run.items.<id>.*` | Another item's `status`, `resolved_by`, `output`. In a fan-out child, another per-deployment item's id names its sibling: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md`, "Reading another item from a child" |
+| `run.items.<id>.*` | Another item's `status`, `resolved_by`, `output`. In a fan-out child, another per-deployment item's id names its sibling: `docs/concepts/item-types.md`, "Reading another item from a child" |
 | `item.*` | `id` and `intended_status`: `passed` or `failed` for an approve or a reject. On a withdrawal it is `pending`, or the status being withdrawn when the person who gave the answer asks |
 | everything else | The context conditions read, with no `context.` prefix |
 
@@ -174,13 +174,13 @@ Consequences of the table:
   submitted `inputs` stay on the item. A withdrawal needs the run to be open: once the run resolves, the call answers
   `400` "Approval is no longer pending of reply".
 - Each answer, correction and withdrawal is recorded in the event trail with the answer it replaced, the answer it left,
-  and the `reason` the caller sent (`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/runs-inspection.md`).
+  and the `reason` the caller sent (`docs/operations/runs-inspection.md`).
 
 ### Groups
 
 `aggregation: any | all` on a group composes with validations: "either a peer developer or an account admin signs off"
 is a group with `aggregation: any` and one role-rule child each. An `any` group that holds an `override` child is a save
-error (`group.aggregation.any_with_override`). Override semantics are in `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md`.
+error (`group.aggregation.any_with_override`). Override semantics are in `docs/concepts/item-types.md`.
 
 ## `inputs`: a JSON Schema for the form
 
@@ -276,7 +276,7 @@ validating --the dispatch failed-->    pending (failed_attempt recorded)
 - While the item is `validating`, an answer to it is `409` "The item has external validations in progress". Nothing times an external
   validation out (`timeout_seconds` and `on_timeout` are refused at save, `validation.external.timeout_unsupported`): an
   item whose callback never arrives stays `validating` until the request expires or is cancelled. To diagnose one, see
-  "Diagnose an item stuck `validating`" in `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/troubleshooting.md`.
+  "Diagnose an item stuck `validating`" in `docs/operations/troubleshooting.md`.
 - `external.kind` is required on every external. The validation needs an `id`, because the callback addresses it.
 
 ### The workflow side
@@ -291,13 +291,12 @@ An external validation is a different contract from an external item's dispatch:
 | | External item | External validation |
 |---|---|---|
 | Notification action | `checklist:item:dispatched` | `checklist:item:validation_dispatched` |
-| Callback | `PATCH …/items/{itemId}` with `{ status, … }` | `POST …/items/{itemId}/validations/{validationId}` with `{ passed, message?, details? }` |
+| Callback | To the item, with `{ status, … }` | To the validation of the item, with `{ passed, message?, details? }` |
 | Token | scoped to the item | scoped to the validation |
 | The item's fate | what the executor reports | decided by the approvals API from the validation results |
 
-The workflow closes the validation with the workflow plugin `np-checklist-validation-resolve`, which calls
-`POST /approval/{id}/checklist/items/{itemId}/validations/{validationId}` with body `{ "passed": boolean, "message"?,
-"details"? }`.
+The workflow closes the validation with the workflow plugin `np-checklist-validation-resolve`, which sends the
+validation's callback with body `{ "passed": boolean, "message"?, "details"? }`.
 
 - The result applies to the answer it was dispatched for. If the item was answered again since (a second approver, or a
   correction), the callback answers `409` "The validation result belongs to an earlier dispatch: the item was answered again since, and this
@@ -307,7 +306,7 @@ The workflow closes the validation with the workflow plugin `np-checklist-valida
 
 ## What the run read shows
 
-Per item, on `GET /approval/{id}/checklist` (`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/runs-inspection.md` has the whole read):
+Per item, on the run read (`np_list {entity: "approval/checklist", params: {id}}`; `docs/operations/runs-inspection.md` has the whole read):
 
 | Field | What it holds |
 |---|---|

@@ -52,4 +52,4 @@ Create and manage namespaces. Namespaces organize applications within an account
 
 | Operation | Alternative |
 |-----------|-------------|
-| `namespace delete` | Use `DELETE /namespace/:id` via API |
+| `namespace delete` | Use `np_delete {entity: "namespace", id}` |

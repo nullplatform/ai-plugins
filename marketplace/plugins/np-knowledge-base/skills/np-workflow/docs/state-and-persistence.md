@@ -25,11 +25,13 @@ The heavyweight pattern. A `metadata_specification` on an entity type plus
 one instance per entity gives you durable, schema-validated, UI-rendered,
 lake-mirrored state with zero new infrastructure:
 
-- **Spec** (`POST /metadata/metadata_specification`, entity e.g. `scope`):
+- **Spec** (`np_create {entity: "metadata/metadata_specification", body}`,
+  the body's `entity` being e.g. `scope`):
   JSON-schema fields, per-property `visibleOn: ["read","list"]` for
   read-only UI, chips via uiSchema (`format: chip` + color/icon mapping per
-  value). PATCH the spec in place to evolve it.
-- **Instance** (`POST /metadata/{entity}/{id}/{key}`): the entity's state.
+  value). `np_patch` the spec in place to evolve it.
+- **Instance** (`np_create {entity: "metadata", params: {entity, id, metadata: "<key>"}, body}`):
+  the entity's state.
   The metadata service COERCES types to the schema (send strings, get
   numbers back — don't stringify for the UI).
 - **Lake mirror**: every instance lands in `core_entities_metadata` within
@@ -74,8 +76,9 @@ Rules that keep a shared instance sane (learned the hard way):
   `metadata.entries` map keyed by entity, rendered as a table in the
   description). Enter on below-threshold, leave on any other resolution.
 - Closed items **cannot be reopened** — recreate instead.
-- Transitions need an `actor` (`POST /governance/action_item/{id}/{action}`
-  body `{actor}`).
+- Transitions need an `actor` (`np_create {entity: "action_item/resolve", id, body: {actor}}`;
+  the other transitions are `action_item/reject`, `action_item/defer`,
+  `action_item/close` and `action_item/reopen`, same shape).
 
 ## Run-scoped state (the small two)
 

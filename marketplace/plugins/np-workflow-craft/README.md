@@ -10,11 +10,11 @@ Build, publish, run, and debug workflows on the Nullplatform workflow engine via
 
 ### np-api
 
-description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to api.nullplatform.com. Provides centralized API access with authentication and token management.
+description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to nullplatform. Finds the operation for a request and runs it through the nullplatform MCP tools.
 
 ### np-workflow
 
-description: Build, publish, run, and debug workflows on the Nullplatform workflow engine via REST API. Use when the user asks to "create a workflow", "publish a workflow", "list workflow plugins", "trigger a webhook", "check an execution", "manage workflow secrets", "scaffold a workflow YAML", or any workflow-engine task. Requires NP_TOKEN or NP_API_KEY (same as np-api); NP_WORKFLOW_URL only for self-hosted engines (defaults to api.nullplatform.com).
+description: Build, publish, run, and debug workflows on the Nullplatform workflow engine. Use when the user asks to "create a workflow", "publish a workflow", "list workflow plugins", "trigger a webhook", "check an execution", "manage workflow secrets", "scaffold a workflow YAML", or any workflow-engine task.
 
 ## Installation
 
@@ -55,15 +55,6 @@ This plugin requires the following permissions:
   "Bash(./.claude/skills/np-api/scripts/fetch_np_api_url.sh:*)",
   "Bash(./.claude/skills/np-api/scripts/np-api.sh:*)",
   "Bash(./.claude/skills/np-api/scripts/np-context.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/execution.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/ping.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/plugins.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/publish.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/run.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/scaffold.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/trigger.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/workflow-api.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/workflows.sh:*)",
   "Skill(np-api)",
   "Skill(np-api:*)",
   "Skill(np-workflow)",

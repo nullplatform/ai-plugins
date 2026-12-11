@@ -6,8 +6,6 @@
       "Bash(./.claude/skills/np-api/scripts/np-api.sh:*)",
       "Bash(./.claude/skills/np-api/scripts/np-context.sh:*)",
       "Bash(./.claude/skills/np-checklist/scripts/*.sh:*)",
-      "Bash(./.claude/skills/np-lake/scripts/ch_query.sh:*)",
-      "Bash(./.claude/skills/np-lake/scripts/check_ch_auth.sh:*)",
       "Skill(np-api)",
       "Skill(np-api:*)",
       "Skill(np-checklist)",

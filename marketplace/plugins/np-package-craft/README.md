@@ -10,11 +10,11 @@ Build, run, and publish nullplatform packages (scope / service / simple) with th
 
 ### np-api
 
-description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to api.nullplatform.com. Provides centralized API access with authentication and token management.
+description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to nullplatform. Finds the operation for a request and runs it through the nullplatform MCP tools.
 
 ### np-package-builder
 
-description: Use when the user works with nullplatform PACKAGES or the control-plane runtime around them — "np package init/build/run/publish", "create a scope/service/simple package", "scaffold a plugin", "run a local agent", "publish a package", "register an artifact with a changelog", "np artifact login/create", "how does the agent run workers", "worker bridge image", "migrate a scope to packages", "pin a worker image", "allowedRegistries", "publish a package with terraform/tofu modules", "artifact lookup by tag". Covers the CLI workflow, the agent+workers architecture and its validations, the plugin SDK, the worker-bridge image contract, old-model migration, and the tofu modules.
+description: "Use when the user works with nullplatform PACKAGES or the control-plane runtime around them — creating a package (of kind scope, service or simple), scaffolding a plugin, running a local agent, publishing a package, registering an artifact with a changelog, how the agent runs workers, worker bridge image, migrating a scope to packages, pinning a worker image, allowedRegistries, publishing a package with terraform/tofu modules, artifact lookup by tag. Covers the package workflow, the agent+workers architecture and its validations, the plugin SDK, the worker-bridge image contract, old-model migration, and the tofu modules. Over MCP the artifact/package registry can be read and artifacts registered; scaffolding, building, running and `package publish` need the np CLI."
 
 ## Installation
 

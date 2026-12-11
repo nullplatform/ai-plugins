@@ -5,7 +5,7 @@ A minimal workflow has an `id`, a `name`, and a list of `steps`. Optional fields
 
 ```yaml
 id: my-workflow                # authoring-time only — the SERVER mints the real id (wf_…) on create
-key: my-workflow               # optional stable slug (lowercase, ≤63); PUT /definitions/<key> UPSERTS — the GitOps handle
+key: my-workflow               # optional stable slug (lowercase, ≤63); np_update {entity: "workflows/definitions", id: "<key>", body} UPSERTS — the GitOps handle
 name: My Workflow              # required, human-readable
 description: One-line summary  # optional
 
@@ -164,7 +164,7 @@ entries and set the values out-of-band (`/np-workflow config set`):
     timeoutMs: 86400000
 ```
 
-Resume with `POST /workflows/signals { workflowId, executionId, channel: "approval", payload: {...} }`.
+Resume with `np_create {entity: "workflows/executions/signals", params: {id: "<executionId>", name: "approval"}, body: {...}}` (`name` is the step's `channel`; the body is the signal payload).
 
 Timeout handling for `signal-wait` (and module plugins in general):
 
@@ -333,7 +333,7 @@ These rules are subtle and cause deadlocks/false validation errors if ignored.
 - For streaming-pagination, accumulate in `variables.X` via `set-variable`, never in `steps.X.outputs`.
 - Re-entry/loop edges must target ports with `reentry: true` on the input port definition.
 - Don't put `${{ Date.now() }}` or `Math.random()` in expressions — non-deterministic and replay-unsafe. Use `now()` / `uuid()` helpers.
-- Deploying via API: POST/PUT `/workflows/definitions` with **normalized JSON**
+- Deploying through the tools: `np_create` / `np_update` on `workflows/definitions` take **normalized JSON**
   (camelCase). `latest` is auto-tracked — create a **named** alias and **activate**
   it; don't rely on `latest` for a live/test endpoint.
 - When debugging, read `execution.error` — it surfaces the real cause (error type

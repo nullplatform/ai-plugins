@@ -6,23 +6,20 @@ an organization adds its own (**custom** rules). Each rule is also a row in ever
 the rule's `category`. The API path keeps the old wire names: a rule row is `{ id, organization_id, publisher,
 status, document, created_at, updated_at }`, and the definition you write is the `document`.
 
-All paths below are under `https://api.nullplatform.com`. Reads use `/np-api fetch-api "<path>"`; writes use
-`${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method <M> --data @<file.json> "<path>"`
-(see SKILL.md, "Every API call goes through np-api").
+Writes below (`np_create`, `np_update`, `np_delete`) go through only if this connection's token allows them;
+confirm with the user first (SKILL.md rule 3), except `validate` and `dry_run`, which write nothing.
 
 ## List and read
 
-```
-/np-api fetch-api "/communications/inbox_rule"
-/np-api fetch-api "/communications/inbox_rule/<id>"
-```
+- `np_list {entity: "communications/inbox_rule"}`
+- `np_read {entity: "communications/inbox_rule", id: "<id>"}`
 
-`GET /communications/inbox_rule` answers `{ results: [...] }` with every built-in rule and the organization's
-own (no pagination). How to read a row:
+The list answers `{ results: [...] }` with every built-in rule and the organization's own (no pagination). How to
+read a row:
 
 | Field | Meaning |
 |-------|---------|
-| `organization_id: null` | Built-in rule. Read-only for everyone (`403` on PUT/DELETE). `GET .../<id>` answers your organization's edit instead when there is one. |
+| `organization_id: null` | Built-in rule. Read-only for everyone (`403` on PUT/DELETE). Reading by id answers your organization's edit instead when there is one. |
 | `organization_state.enabled` | Built-in only: `false` means the organization deactivated it, so nobody receives it. |
 | `organization_state.linked` | Built-in only: the built-in rules that turn on and off together with this one. |
 | `organization_state.customized` | Built-in only: the organization edited it. The edit is a second row with the same `id` and your `organization_id`; it runs instead of the built-in one. |
@@ -43,18 +40,16 @@ default mode means for people who never touched their settings.
 
 Read what the definition can say before asking anything:
 
-```
-/np-api fetch-api "/communications/inbox_rule/schema"
-/np-api fetch-api "/communications/inbox_rule/source"
-```
+- `np_list {entity: "communications/inbox_rule/schema"}`
+- `np_list {entity: "communications/inbox_rule/source"}`
 
-- `/schema` answers `{ schema }`: the JSON Schema of a definition as an organization writes it, every property
+- The schema answers `{ schema }`: the JSON Schema of a definition as an organization writes it, every property
   documented. It is the source of truth for field names and limits; read the parts you need from it rather
   than relying on memory.
-- `/source` answers `{ results: [{ entity, kind, statuses, delivered_statuses, fields: [{ name, type }] }] }`. A
+- The sources answer `{ results: [{ entity, kind, statuses, delivered_statuses, fields: [{ name, type }] }] }`. A
   rule riding an entity may only name statuses in `delivered_statuses` and read the `fields` listed.
 
-Then ask with `AskUserQuestion` (one batch):
+Then ask the user (one batch, recommended option first):
 
 1. **Trigger**: an event from your own systems (invoked, Recommended for CI/workflows) / a nullplatform entity
    changing status (pick the source) / an entity stuck in a status (stale).
@@ -68,13 +63,14 @@ send will carry.
 
 ### Phase 2 — Draft the definition
 
-Write it to a file (`inbox-rule-<id>.json`). Rules the service enforces on a custom rule:
+Build the definition as JSON in the conversation (the agent has no files: the user saves it if they want a copy).
+Rules the service enforces on a custom rule:
 
 - **`id`**: lowercase letters and underscores with exactly one dot, no digits (`acme.security_finding`;
   `acme.cve2026` is refused), at most 120 characters. It is also the category id in Inbox settings and cannot
   change. Not `platform.*`. Using a built-in rule's id **edits that
   built-in rule** for the organization instead of creating a new one (see "Built-in rules" below).
-- **`source`**: `{ "kind": "invoked" }`, a source name from `/source`, or
+- **`source`**: `{ "kind": "invoked" }`, a source name from the sources list, or
   `{ "kind": "stale", "entity", "when_status", "after" (>= 15m), "within" (<= 168h) }`.
 - **`context_schema`** (invoked): JSON Schema of the data sent with each emission. It **must require `id`**
   (emissions are idempotent by it). Allowed keywords only: `type`, `properties`, `required`, `enum`, `minLength`,
@@ -143,102 +139,93 @@ Never send `publisher` or `organization_id`: the service sets them and refuses a
 
 ### Phase 3 — Validate (no write, read permission is enough)
 
-```
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --data @validate.json "/communications/inbox_rule/validate"
-```
-
-Body: `{ "definition": <the draft>, "mode": "new" }`, or `{ "definition", "mode": "edit", "type_id": "<id>" }` for
-an existing rule. Always `200 { valid, problems: [{ path, message }] }`, for a good or a bad document alike. It
-runs every check of a save, including the caps and "already exists". Fix each `path` and repeat until
-`valid: true`.
+`np_create {entity: "communications/inbox_rule/validate", body: {definition: <draft>, mode: "new"}}`, or
+`{definition, mode: "edit", type_id: "<id>"}` for an existing rule. Always `200 { valid, problems: [{ path, message }] }`,
+for a good or a bad document alike. It runs every check of a save, including the caps and "already exists". Fix
+each `path` and repeat until `valid: true`.
 
 ### Phase 4 — Dry-run and send a test to yourself (invoked rules)
 
-Use the draft emission route: it takes the definition in the body, so nothing is saved yet. It needs
-`notification_center:type:write` over the draft's scope, and the `nrn` must sit under that scope.
+The upstream does this with a **draft emission**: an emission that carries the rule's `definition` in its body
+(next to `nrn`, `context` and the optional `deliver_to`), run as a dry run or with `"deliver_to": "me"`, so
+nothing is saved. **This server cannot reach it** (the catalog only has
+`communications/inbox_rule/emission`, for a saved rule): `needs CLI: draft emission of an unsaved rule` — no
+tool does it yet, the user tests the draft in the dashboard rule editor. Tell the
+user, and offer these options:
 
-```
-# What would be sent, to how many people, and why a reading would reach nobody. Writes nothing.
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --data @draft-emission.json "/communications/inbox_rule/emission?dry_run=true"
+- Have the user test the draft in the dashboard's rule editor (Platform Settings > Communications), then continue
+  at Phase 5.
+- Or save first (Phase 5), then run the same checks on the saved rule (emission.md: `filters: {dry_run: "true"}`,
+  then `"deliver_to": "me"`). An invoked rule notifies nobody until something emits it, so saving first reaches no
+  one; confirm that with the user and be ready to deactivate it if the test fails.
 
-# Send the first reading to the caller only, as a real notification in their inbox.
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --data @draft-test.json "/communications/inbox_rule/emission"
-```
+What the draft route answers, to know what the user will see in the editor (same shapes as the saved rule's
+dry run): `{ would_emit: [{ as, recipients, payload, existing? }], rejected, deferred?, unreached?: [{ as, reason }] }`.
+`recipients` and `rejected` are counts; `unreached[].reason` is `nobody` (`who` resolved nobody), `no_watchers`
+(a followers-only reading with no followers) or `preferences` (everyone it reached turned it off). A send test
+answers `201 { emitted: [...], rejected: 0, test: true }` (it reached you) or `200` with `emitted: []` (the
+rule's conditions rejected the context). Ask the user to open their bell and check the wording.
 
-- `draft-emission.json`: `{ "definition": <draft>, "nrn": "<resource>", "context": { "id": "test-1", ... } }`.
-  Answer: `200 { would_emit: [{ as, recipients, payload, existing? }], rejected, deferred?, unreached?: [{ as, reason }] }`.
-  `recipients` and `rejected` are counts; `existing: true` means that `context.id` was already emitted for this
-  `nrn`, and a dry run answers `409` when it was emitted for another one. `unreached[].reason` is `nobody` (`who` resolved nobody), `no_watchers`
-  (a followers-only reading with no followers) or `preferences` (everyone it reached turned it off).
-- `draft-test.json`: the same body plus `"deliver_to": "me"`. Answer `201 { emitted: [...], rejected: 0,
-  test: true }` (it reached you) or `200` with `emitted: []` (the rule's conditions rejected the context).
-  Ask the user to open their bell and check the wording.
-
-Without `?dry_run=true` and without `deliver_to: "me"` the draft route refuses (`400`): a draft never emits for
-real. For a rule that is already saved, the same checks run on `POST /communications/inbox_rule/<id>/emission`
-(see emission.md).
-
-Rules that ride a nullplatform entity (`source` is a name, or stale) cannot be emitted; validate them and save
-with `?dry_run=true` first.
+Rules that ride a nullplatform entity (`source` is a name, or stale) cannot be emitted at all; validate them and
+save with `dry_run` first.
 
 ### Phase 5 — Save (confirm first)
 
 Show the final definition and ask for an explicit yes, then:
 
-```
-# Dry run of the save itself: 200 { valid: true }, nothing written
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --data @inbox-rule-<id>.json "/communications/inbox_rule?dry_run=true"
-# Create: 201 with the stored row
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --data @inbox-rule-<id>.json "/communications/inbox_rule"
-```
+- Dry run of the save itself (`200 { valid: true }`, nothing written):
+  `np_create {entity: "communications/inbox_rule", filters: {dry_run: "true"}, body: <definition>}`
+- Create (`201` with the stored row): `np_create {entity: "communications/inbox_rule", body: <definition>}`
 
-Update an existing custom rule with a full replacement (the body's `id` must equal the path's):
+Update an existing custom rule with a full replacement (the body's `id` must equal the path's). This is
+`np_update`, not `np_patch`, because the only update the API has is a PUT that replaces the whole document and
+clears whatever the body leaves out (so start from the rule's current `document`):
 
-```
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method PUT --data @inbox-rule-<id>.json "/communications/inbox_rule/<id>?dry_run=true"
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method PUT --data @inbox-rule-<id>.json "/communications/inbox_rule/<id>"
-```
+- `np_update {entity: "communications/inbox_rule", id: "<id>", filters: {dry_run: "true"}, body: <definition>}`
+- `np_update {entity: "communications/inbox_rule", id: "<id>", body: <definition>}`
 
-A rule scoped below the organization root must restate its `visible_to` on PUT; leaving it out reads as a move
-to the root. Moving a rule needs `type:write` over both NRNs. Editing a rule never changes notifications already
-sent.
+A rule scoped below the organization root must restate its `visible_to` on the update; leaving it out reads as a
+move to the root. Moving a rule needs `type:write` over both NRNs. Editing a rule never changes notifications
+already sent.
 
 ### Phase 6 — Verify
 
-Read it back (`GET /communications/inbox_rule/<id>`) and confirm `status: active`. For an invoked rule, run one
-`?dry_run=true` emission against the saved rule with a real `nrn`. Then hand over to emission.md to wire it
+Read it back (`np_read {entity: "communications/inbox_rule", id}`) and confirm `status: active`. For an invoked
+rule, run one dry-run emission against the saved rule with a real `nrn`. Then hand over to emission.md to wire it
 into the user's pipeline.
 
 ## Deactivate, reactivate, delete
 
-| Goal | Request |
-|------|---------|
-| Deactivate a custom rule (frees its slot, sent notifications stay) | `DELETE /communications/inbox_rule/<id>` |
-| Reactivate it | `PUT /communications/inbox_rule/<id>` with the full definition and `"status": "active"` at its top level, next to `id` (takes a slot again) |
-| Delete it for good, with everyone's Inbox settings for it | `DELETE /communications/inbox_rule/<id>/permanent` (only once deactivated, else `409` with `detail` "Deactivate the type before deleting it") |
+All change real state: confirm first.
 
-Prefer deactivating. Confirm before `/permanent`: it cannot be undone and it removes people's settings.
+| Goal | Call |
+|------|------|
+| Deactivate a custom rule (frees its slot, sent notifications stay) | `np_delete {entity: "communications/inbox_rule", id}` |
+| Reactivate it | `np_update {entity: "communications/inbox_rule", id, body}` with the full definition and `"status": "active"` at its top level, next to `id` (takes a slot again; PUT replaces the whole rule) |
+| Delete it for good, with everyone's Inbox settings for it | `np_delete {entity: "communications/inbox_rule/permanent", id}` (only once deactivated, else `409` with `detail` "Deactivate the type before deleting it") |
+
+Prefer deactivating. Confirm before `permanent`: it cannot be undone and it removes people's settings.
 
 ## Built-in rules
 
-| Goal | Request |
-|------|---------|
-| Turn a built-in rule off (or back on) for the organization | `PUT /communications/inbox_rule/<id>/organization_state` with `{ "enabled": false }` / `{ "enabled": true }` |
-| Edit a built-in rule for the organization | `POST /communications/inbox_rule` with a document whose `id` is the built-in id (start from `GET .../<id>`'s `document`). Only built-ins that ride an entity can be edited; invoked and stale ones (`api_key.expiring`) cannot. |
-| Change an existing edit | `PUT /communications/inbox_rule/<id>`: it updates your organization's row, never the built-in |
-| Discard the edit (Reset to default) | `DELETE /communications/inbox_rule/<id>/customization` |
+| Goal | Call |
+|------|------|
+| Turn a built-in rule off (or back on) for the organization | `np_update {entity: "communications/inbox_rule/organization_state", id, body: {enabled: false}}` / `{enabled: true}` (the body is the whole state, so PUT is right) |
+| Edit a built-in rule for the organization | `np_create {entity: "communications/inbox_rule", body}` with a document whose `id` is the built-in id (start from the `document` of `np_read {entity: "communications/inbox_rule", id}`). Only built-ins that ride an entity can be edited; invoked and stale ones (`api_key.expiring`) cannot. |
+| Change an existing edit | `np_update {entity: "communications/inbox_rule", id, body}`: it updates your organization's row, never the built-in |
+| Discard the edit (Reset to default) | `np_delete {entity: "communications/inbox_rule/customization", id}` |
 | Start a new rule from a built-in one | Copy its `document`, give it a new id under your own prefix, and create it |
 
 `organization_state` answers for the rule and the built-in rules linked to it, which turn on and off together.
 An edited built-in rule stays at the organization root (`visible_to` exactly `organization=<id>`), is always
-active and keeps the built-in id and source. `DELETE .../<id>` on it answers `409` (`CUSTOMIZED_DEFAULT`): reset it
-with `/customization`, or turn it off with `organization_state`.
+active and keeps the built-in id and source. Deactivating it (`np_delete` on the rule) answers `409`
+(`CUSTOMIZED_DEFAULT`): reset it with `customization`, or turn it off with `organization_state`.
 
 ## Limits
 
 - Up to **50 active custom rules** per organization, edited built-in rules included.
 - Up to **10 active rules watching the same entity** (for example deployments).
-- Both are reported by `validate` and by `?dry_run=true` as located problems.
+- Both are reported by `validate` and by `dry_run` as located problems.
 
 ## CLI equivalents (for the user to run, when their CLI has `np communications`)
 

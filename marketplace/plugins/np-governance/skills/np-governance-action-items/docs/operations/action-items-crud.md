@@ -1,192 +1,89 @@
 # Action Items CRUD
 
-Cómo usar los scripts CRUD del skill. Todos delegan a `np-api/scripts/fetch_np_api_url.sh` con `--method` y rutean a `/governance/action_item*`.
+How to operate action items with the `np_*` tools. The entities are `action_item` and the ones nested under it (`action_item/...`); the server resolves auth and URLs.
 
-> **Identidad**: la API resuelve la identidad del actor a partir del token. Solo dos operaciones aceptan un override de identidad en el body, y solo para llamadores con derechos de delegación (un agente actuando en nombre de un usuario): `create_action_item.sh --created-by` y `add_comment.sh --author`. Las **transiciones** (`defer` / `reject` / `resolve` / `reopen` / `close`) **no** tienen canal de actor en el body: la identidad registrada es siempre la del token, sin excepción. Corré cada transición bajo el token cuya identidad querés que quede en el audit.
+> **Identity**: the API resolves the actor from the token. Only two operations accept an identity override in the body, and only for callers with delegation rights (an agent acting on behalf of a user): `created_by` on create and the comment author. **Transitions** (`defer` / `reject` / `resolve` / `reopen` / `close`) have no reliable actor channel: the recorded identity is the token's. Run each transition under the token whose identity you want in the audit. (The public OpenAPI lists an optional `actor` field on some transitions; it is only honored with delegation rights, otherwise ignored.)
 
-> **Aprobaciones**: que un `defer` / `reject` / `resolve` requiera aprobación lo decide la **policy del servicio de aprobaciones de la plataforma**, no la `config` del item. Cuando se requiere, el item queda en el `pending_*` correspondiente y esta API **no** aprueba ni deniega. El consumidor solo pollea el status con `GET`: si se aprueba pasa al estado final (`deferred` / `rejected` / `resolved`), si se deniega o cancela vuelve a `open` con un comment automático del reviewer.
+> **Approvals**: whether a `defer` / `reject` / `resolve` needs approval is decided by the **platform approvals service policy**, not by the item's `config`. When it does, the item lands in the matching `pending_*` status and this API neither approves nor denies. The consumer only polls the status with `np_read`: if approved it moves to the final state (`deferred` / `rejected` / `resolved`); if denied or cancelled it returns to `open` with an automatic reviewer comment.
 
-## list_action_items.sh
+Writes below need this connection's token to allow them; confirm with the user first.
 
-Lista action items con filtros.
+## List
 
-```bash
-list_action_items.sh \
-  --nrn "organization=1" \
-  [--status open|deferred|...] \
-  [--category-id <id>] \
-  [--category-slug <slug>] \
-  [--priority critical|high|medium|low] \
-  [--created-by <agent_id>] \
-  [--title <substring>] \
-  [--metadata-key <key> --metadata-value <value>] \
-  [--label-key <key> --label-value <value>] \
-  [--due-date-before <iso8601>] \
-  [--due-date-after <iso8601>] \
-  [--min-value <num>] \
-  [--max-value <num>] \
-  [--offset <n>] \
-  [--limit <n>] \
-  [--order-by score|value|priority|createdAt|dueDate|status|category] \
-  [--order ASC|DESC]
-```
+`np_list {entity: "action_item", filters: {...}}`
 
-Default: `--order-by score --order DESC --limit 25`. Output: JSON con `{results, pagination}`.
+Declared filters: `nrn`, `status`, `status_not_in` (comma-separated), `category_id`, `priority`, `created_by`, `assignee_id`, `assigned`, `due_date_before`, `due_date_after` (ISO 8601), `min_value`, `max_value`, `sort` (`score|value|priority|createdAt|dueDate`, default `score`), `order` (`asc|desc`, default `desc`), `limit` (max 100, default 25), `offset`. Result: `{results, pagination}`.
 
-`--title` hace match case-insensitive por substring del título. `--status` se puede repetir para filtrar por varios estados.
+- `metadata.<key>`, `labels.<key>`, `title` and repeated `status[]` are **not** declared by the public operation: the tool ignores them and says so. For several statuses use `status_not_in` for the complement; then narrow by `metadata`, `labels` or `title` (case-insensitive substring) from the result.
+- The list endpoint filters by `category_id`, not by slug. To go from a slug to an id: `np_list {entity: "action_item_category", filters: {nrn}}` and take the `id` of the category whose `slug` matches.
+- Wildcards and ancestors: `nrn` supports partial match.
 
-`--category-id` es directo (el list endpoint filtra por `category_id`). `--category-slug` **no** es un filtro del endpoint: el script resuelve el slug a un id client-side (1 request extra a `action_item_category`) antes de listar. Si pasás ambos, gana `--category-id`. `--order-by` fuera del allowlist (`score|value|priority|createdAt|dueDate|status|category`) da error de uso.
+## Get
 
-## get_action_item.sh
+`np_read {entity: "action_item", id}`
 
-```bash
-get_action_item.sh --id <action_item_id>
-```
+## Search by metadata (idempotency helper)
 
-## search_action_items_by_metadata.sh ⭐
+No server-side `metadata.*` filter. Procedure:
+1. `np_list {entity: "action_item", filters: {nrn, status_not_in: "resolved,rejected,closed", limit: 100}}` (live states: `open`, `deferred`, `pending_*`). To include terminal ones too, drop `status_not_in`.
+2. Page with `offset` while `pagination.total` is larger than what you have.
+3. From the results, take items where `metadata.<key>` equals the value exactly (string comparison).
 
-Helper de idempotency. Busca por un campo de `metadata`.
+## Create
 
-```bash
-search_action_items_by_metadata.sh \
-  --nrn "organization=1" \
-  --metadata-key cve_id \
-  --metadata-value "CVE-2024-1234" \
-  [--statuses "open,deferred,pending_deferral,pending_verification"] \
-  [--include-resolved]
-```
+`np_create {entity: "action_item", body}`
 
-Por default solo busca en estados "vivos". Pasar `--include-resolved` para incluir también `resolved`/`rejected`/`closed`.
+Body: `nrn`, `title` (required); `category_id` or `category_slug` (one of them; not both); `created_by`, `description`, `priority` (`critical|high|medium|low`, default `medium`), `value` (number), `due_date` (`YYYY-MM-DD` or ISO date-time; prefer a date for calendar deadlines), `metadata` (object), `labels` (flat string map), `affected_resources` (max 50, e.g. `[{"type":"app","name":"api","permalink":"..."}]`), `references` (max 20, e.g. `[{"name":"CVE","permalink":"..."}]`), `config` (e.g. `{"max_deferral_days":90}`).
 
-## create_action_item.sh
+## Update fields
 
-```bash
-create_action_item.sh \
-  --nrn "organization=1:account=2" \
-  --title "Critical: CVE-2024-1234 in lodash" \
-  [--created-by "agent:vuln-scanner"] \
-  (--category-id <id> | --category-slug <slug>) \
-  [--description "..."] \
-  [--priority critical|high|medium|low] \
-  [--value 85] \
-  [--due-date 2026-12-31] \
-  [--metadata '{"cve_id":"CVE-2024-1234",...}'] \
-  [--labels '{"team":"security","env":"prod"}'] \
-  [--affected-resources '[{"type":"app","name":"api","permalink":"..."}]'] \
-  [--references '[{"name":"CVE","permalink":"..."}]'] \
-  [--config '{"max_deferral_days":90}']
-```
+`np_patch {entity: "action_item", id, body}` with any subset of `title`, `description`, `priority`, `value`, `due_date`, `metadata`, `labels`, `affected_resources`, `references`, `config`. State transitions are **not** done here: use the action entities below.
 
-`--due-date` acepta formato `YYYY-MM-DD` o date-time ISO8601; para deadlines de calendario preferir `date` (p.ej. `2026-12-31`).
+## Defer
 
-## update_action_item.sh
+`np_create {entity: "action_item/defer", id, body: {defer_until, reason, category?}}`
 
-PATCH parcial de **campos de datos**. Cualquier subset de campos. Las transiciones de estado **no** se hacen acá: usar los scripts de acción (`defer` / `resolve` / `reject` / `close` / `reopen`).
+`defer_until` is required (`YYYY-MM-DD` or ISO date-time; the response entity field is `deferred_until`). The public OpenAPI also requires `reason` (min 10 characters). `category` (free string 1-100) is only recorded in the audit log.
 
-```bash
-update_action_item.sh --id <id> \
-  [--title "..."] \
-  [--description "..."] \
-  [--priority high] \
-  [--value 100] \
-  [--due-date 2026-12-31] \
-  [--metadata '{"new_field":"value"}'] \
-  [--labels '{"team":"new"}'] \
-  [--affected-resources '[...]'] \
-  [--references '[...]'] \
-  [--config '{...}']
-```
+If the approvals policy requires it the item goes to `pending_deferral`; otherwise straight to `deferred`.
 
-## defer_action_item.sh
+## Resolve
 
-```bash
-defer_action_item.sh --id <id> \
-  --until 2026-12-31 \
-  [--reason "Waiting for vendor patch"] \
-  [--category "Waiting on third party"]
-```
+`np_create {entity: "action_item/resolve", id, body: {resolution?, evidence_url?, category?}}`
 
-`--until` es obligatorio y acepta `YYYY-MM-DD` o date-time ISO8601; en el wire viaja como `defer_until` (en la entidad, el campo de respuesta es `deferred_until`). `--category` (string libre 1-100) solo se registra en el audit log.
+All fields optional. `resolution` is persisted as a comment and in the audit; `evidence_url` and `category` in the audit. Approvals required → `pending_verification`; otherwise `resolved` (sets `resolved_at`).
 
-Si la policy del servicio de aprobaciones lo requiere, el item pasa a `pending_deferral`; si no, va directo a `deferred` (set `deferred_until`). Ver la nota de **Aprobaciones** al inicio.
+## Reject
 
-## resolve_action_item.sh
+`np_create {entity: "action_item/reject", id, body: {reason, category?}}`
 
-```bash
-resolve_action_item.sh --id <id> \
-  [--resolution "Bumped lodash 4.17.19 → 4.17.21"] \
-  [--evidence-url "https://github.com/org/repo/pull/456"] \
-  [--category "Issue fixed"]
-```
+`reason` is **required** (rejections must be justified; the public OpenAPI states min 20 characters, upstream max 2000) and persisted as a comment. Approvals required → `pending_rejection`; otherwise `rejected`.
 
-Todos los campos son opcionales. `--resolution` se persiste como comment y en el audit log; `--evidence-url` queda en el audit log; `--category` (string libre 1-100) solo en el audit log.
+## Reopen
 
-Si la policy del servicio de aprobaciones lo requiere → `pending_verification`; si no → `resolved` directo (set `resolved_at`). Ver la nota de **Aprobaciones** al inicio.
+`np_create {entity: "action_item/reopen", id, body: {}}`
 
-## reject_action_item.sh
+From `rejected` or `deferred` (the public OpenAPI also lists `closed`) back to `open`; clears `resolved_at` and `deferred_until`. Requires the claim `governance:action_item:reopen`.
 
-```bash
-reject_action_item.sh --id <id> \
-  --reason "False positive after manual review" \
-  [--category "False positive"]
-```
+## Close
 
-`--reason` es **obligatorio** (1-2000 chars) — los rechazos deben justificarse; se persiste como comment. `--category` (string libre 1-100) solo se registra en el audit log.
+`np_create {entity: "action_item/close", id, body: {reason?}}`
 
-Si la policy del servicio de aprobaciones lo requiere → `pending_rejection`; si no → `rejected`. Ver la nota de **Aprobaciones** al inicio.
+Closes an `open` item ("cancelled" / "no longer applies"). `reason` is optional but **recommended**: it goes to the audit log. Requires `governance:action_item:close`. The public OpenAPI notes only the original creator can close.
 
-## reopen_action_item.sh
+## Assign / unassign
 
-```bash
-reopen_action_item.sh --id <id>
-```
+`np_create {entity: "action_item/assign", id, body: {user_id}}` and `np_create {entity: "action_item/unassign", id, body: {}}`. Only items still representing work can be assigned (`open`, `deferred`, `pending_*`); `resolved`/`rejected`/`closed` answer 400.
 
-Solo desde `rejected` o `deferred`. Vuelve a `open`, limpia `resolved_at` y `deferred_until`. La API ignora el body por completo; la identidad se resuelve del token (no hay canal de actor). Requiere el claim `governance:action_item:reopen`.
+## Comments
 
-## close_action_item.sh
+- List: `np_list {entity: "action_item/comments", params: {id}}`. Take `{id, author, content, created_at}` from each.
+- Add: `np_create {entity: "action_item/comments", id, body: {content}}` (markdown). The author comes from the token; an override only works with delegation rights.
 
-```bash
-close_action_item.sh --id <id> \
-  [--reason "Resource decommissioned"]
-```
+## Audit log
 
-Cierra un item en `open`. Equivalente a "cancelled" / "no aplica más". `--reason` es opcional pero **recomendado** para trazabilidad: se registra en el audit log. Requiere el claim `governance:action_item:close`.
+`needs CLI: reading the audit log of an action item` — no tool does it yet (it has no entity in this server). Comments carry the reasons of `defer` / `reject` / `resolve`, and automatic comments record suggestion changes and reviewer decisions; use them as the trace.
 
-## list_comments.sh
+## Reconcile
 
-```bash
-list_comments.sh --id <action_item_id>
-```
-
-Output: array de `{id, author, content, created_at}`.
-
-## add_comment.sh
-
-```bash
-add_comment.sh --id <action_item_id> \
-  --content "## PR Created\n\nPR #456 created..." \
-  [--author "executor:pr-creator"]
-```
-
-El content soporta markdown.
-
-## list_audit_logs.sh
-
-```bash
-list_audit_logs.sh --id <action_item_id>
-```
-
-Output: array de `{id, action, actor, timestamp, details}`.
-
-## reconcile_action_items.sh
-
-Ver `reconciliation-howto.md` para detalle completo.
-
-```bash
-reconcile_action_items.sh \
-  --nrn "organization=1" \
-  --agent-id "agent:vuln-scanner" \
-  --metadata-key cve_id \
-  --problems-file ./current_vulns.json \
-  [--dry-run]
-```
+Not a single call. See `reconciliation-howto.md` for the procedure.
