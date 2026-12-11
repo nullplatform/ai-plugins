@@ -1,362 +1,366 @@
 ---
 name: np-investigation-diagnostic
 description: Use when the user asks to investigate, diagnose, look at, check, or troubleshoot any nullplatform entity (deployments, scopes, services, applications, builds, releases). Also use when the user mentions problems, errors, failures, or unhealthy states in nullplatform.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/agent-kubectl.sh)
+mcp:
+  status: partial
+  ported_from: 13196ba
+  needs_cli:
+    - "reading the repo's .np/application.yaml (local file): ask the user for the application, namespace and account instead"
+  drop: []
 ---
 
 # Nullplatform Investigation & Diagnostic
 
-Skill para investigar y diagnosticar problemas en nullplatform.
+> **How this skill runs.** Every nullplatform call here is a tool of the nullplatform MCP server (`np_list`, `np_read`, `np_lake_query`, …). If you do not have those tools, the server is not connected: stop, tell the user this skill needs the nullplatform MCP server of their organization, and send them to [Connect an AI assistant to nullplatform](https://docs.nullplatform.com/docs/mcp-server), which gives their organization's URL and the steps for their assistant. Continue once the tools are there. A step marked `needs CLI` is one those tools cannot do. If it gives a command and you have a shell, run it; otherwise tell the user what the step says to do and continue with what they send back.
 
-## Cuándo Usar
+Skill to investigate and diagnose problems in nullplatform.
 
-- Investigar entidades con problemas (status: failed, unhealthy, etc.)
-- Entender qué pasó y quién hizo qué
-- Generar reportes de auditoría completos
-- Diagnóstico de deployments, scopes, services, applications
+## When to use
 
-## Skills Requeridos
+- Investigate entities with problems (status: failed, unhealthy, etc.)
+- Understand what happened and who did what
+- Produce complete audit reports
+- Diagnose deployments, scopes, services, applications
 
-Este skill orquesta el uso de dos skills especializados:
+## Required skills
 
-| Skill | Propósito | Invocación |
-|-------|-----------|------------|
-| `np-api` | Estado actual de entidades | `Skill tool: np-api` |
-| `np-audits-read` | Historial de cambios (audit trail) | `Skill tool: np-audits-read` |
+This skill orchestrates two specialised skills:
 
-### Regla Crítica
+| Skill | Purpose | How to load |
+|-------|---------|-------------|
+| `np-api` | Current state of entities | `np_skill_read {name: "np-api"}` |
+| `np-lake` (`audit_events`) | Change history (audit trail) | `np_skill_read {name: "np-lake"}`; `np-audits-read` is not served here |
 
-**SIEMPRE invocar AMBOS skills al inicio de una investigación.**
+### Critical rule
 
-No uses uno sin el otro. La API da el estado actual, la auditoría da el historial. Ambos son necesarios para un diagnóstico completo.
+**ALWAYS load BOTH skills at the start of an investigation.**
 
-## Reglas de Seguridad Importantes
+Never use one without the other. The API gives the current state, the audit trail gives the history. Both are needed for a complete diagnosis. (The audit trail is read from the lake table `audit_events`: see Phase 4.)
 
-**Este skill es SOLO LECTURA** - diagnóstico, no fixes.
+## Safety rules
 
-| Permitido | Prohibido |
-|-----------|-----------|
-| Consultar estado de entidades | Modificar entidades |
-| Obtener historial de cambios | Crear/eliminar recursos |
-| Generar reportes | Ejecutar acciones |
-| Analizar datos | Cambiar configuraciones |
+**This skill is READ-ONLY**: diagnosis, not fixes.
 
-## Proceso de Investigación
+| Allowed | Forbidden |
+|---------|-----------|
+| Query entity state | Modify entities |
+| Get change history | Create/delete resources |
+| Generate reports | Run actions |
+| Analyse data | Change configuration |
+
+Do not call `np_create` / `np_update` / `np_patch` / `np_delete` during an investigation. The one exception is the read-only agent command of Phase 4.5, which is a POST.
+
+## Investigation process
 
 ```
-1. INTAKE → 2. CONTEXTO → 3. ESTADO ACTUAL → 4. HISTORIAL → (4.5 K8S DEEP DIVE) → 5. ANÁLISIS → 6. REPORTE
+1. INTAKE → 2. CONTEXT → 3. CURRENT STATE → 4. HISTORY → (4.5 K8S DEEP DIVE) → 5. ANALYSIS → 6. REPORT
 ```
 
 ---
 
-### Fase 1: Intake
+### Phase 1: Intake
 
-**Objetivo**: Entender qué se está investigando.
+**Goal**: understand what is being investigated.
 
-**Recopilar del usuario**:
+**Collect from the user**:
 
-| Dato | Pregunta |
+| Item | Question |
 |------|----------|
-| ID de entidad | ¿Cuál es el ID? |
-| Tipo de entidad | ¿Es un deployment, scope, service, application? |
-| Síntomas | ¿Qué error o problema observas? |
-| Timeline | ¿Cuándo empezó? ¿Es intermitente o constante? |
-| Impacto | ¿Qué está afectando? ¿Producción? |
+| Entity ID | What is the ID? |
+| Entity type | Is it a deployment, scope, service, application? |
+| Symptoms | What error or problem do you see? |
+| Timeline | When did it start? Intermittent or constant? |
+| Impact | What is affected? Production? |
 
-**Antes de preguntar**: aplicar el pre-flight de `np-api`. Si el repo tiene
-`.np/application.yaml`, la aplicación, el namespace y el account ya están
-resueltos y solo falta el síntoma. Si el usuario nombra otra entidad, manda el
-usuario. → Ver `/np-api` (sección "Pre-flight: project context").
+**Before asking**: apply the `np-api` pre-flight (`np_auth_status` for the organization). The repo's `.np/application.yaml` is a local file: `needs CLI: read local file`. Ask the user for the application, namespace and account instead. If the user names another entity, the user wins.
 
-**Si falta información**: Preguntar antes de continuar.
+**If information is missing**: ask before continuing.
 
 ---
 
-### Fase 2: Contexto Organizacional
+### Phase 2: Organizational context
 
-**Objetivo**: Entender dónde vive la entidad.
+**Goal**: understand where the entity lives.
 
-**Usar**: `np-api`
+**Use**: `np-api` (`np_read`, `np_list`).
 
-**Obtener**:
-- Jerarquía: organization → account → namespace → application
-- Entidades relacionadas (scopes, services, deployments)
-- Metadata organizacional (portfolio, tech manager, etc.)
+**Get**:
+- Hierarchy: organization → account → namespace → application
+- Related entities (scopes, services, deployments)
+- Organizational metadata (portfolio, tech manager, etc.)
 
-**Preguntas a responder**:
-- ¿A qué aplicación pertenece?
-- ¿En qué namespace/account/organización está?
-- ¿Qué otras entidades están relacionadas?
+**Questions to answer**:
+- Which application does it belong to?
+- Which namespace/account/organization is it in?
+- What other entities are related?
 
 ---
 
-### Fase 3: Estado Actual
+### Phase 3: Current state
 
-**Objetivo**: Saber cómo está la entidad AHORA.
+**Goal**: know how the entity is doing NOW.
 
-**Usar**: `np-api`
+**Use**: `np-api`, e.g. ``np_read {entity: "deployment", id}``, ``np_read {entity: "scope", id}``, ``np_list {entity: "deployment", filters: {application_id}}``. For logs and metrics of a scope: ``np_logs {application_id, scope_id}`` and ``np_metrics {application_id, scope_id}``.
 
-**Obtener**:
-- Estado actual (status)
-- Configuración y atributos
-- Mensajes de error
-- Entidades relacionadas y su estado
+**Get**:
+- Current status
+- Configuration and attributes
+- Error messages
+- Related entities and their state
 
-**Preguntas a responder por tipo de entidad**:
+**Questions to answer by entity type**:
 
 #### Service
-- ¿Cuál es el status?
-- ¿Qué actions se ejecutaron?
-- ¿Qué dice la especificación?
-- ¿Hay discrepancias entre parámetros y resultados?
+- What is the status?
+- Which actions ran?
+- What does the specification say?
+- Are there discrepancies between parameters and results?
 
 #### Deployment
-- ¿En qué fase está/falló?
-- ¿Qué mensajes hay?
-- ¿Cuál es el scope y application?
-- ¿Qué release/build se desplegó?
+- Which phase is it in / did it fail in?
+- What messages are there?
+- Which scope and application?
+- Which release/build was deployed?
 
 #### Scope
-- ¿Está activo o failed?
-- ¿Tiene deployments recientes?
-- ¿Cuáles son sus capabilities?
-- ¿Qué services están linkeados?
+- Is it active or failed?
+- Does it have recent deployments?
+- What are its capabilities?
+- Which services are linked?
 
 #### Application
-- ¿Cuántos scopes tiene?
-- ¿Hay builds/releases recientes?
-- ¿Cuál es el estado general?
+- How many scopes does it have?
+- Are there recent builds/releases?
+- What is the overall state?
 
 ---
 
-### Fase 4: Historial (Audit Trail)
+### Phase 4: History (audit trail)
 
-**Objetivo**: Saber QUÉ PASÓ y QUIÉN lo hizo.
+**Goal**: know WHAT HAPPENED and WHO did it.
 
-**Usar**: `np-audits-read`
+**Use**: the lake. `np-audits-read` is not served by this server; the data it reads comes from the lake: ``np_lake_query`` on `audit_events` (columns `entity`, `entity_id`, `method`, `status`, `url`, `date`, `user_email`, `user_id`, `affected_nrn`, `request_body`, `response_body`). **Always bound by `date`**: the table is partitioned by day. See `np-lake` for the rules.
 
-**Obtener**:
-- Todos los eventos de la entidad
-- Quién hizo qué y cuándo
-- Operaciones fallidas (errores HTTP)
-- Payloads de request/response
-
-**Preguntas a responder**:
-- ¿Quién creó/modificó la entidad?
-- ¿Hubo intentos fallidos?
-- ¿Qué parámetros se enviaron?
-- ¿Hubo intervenciones manuales?
-
----
-
-### Fase 4.5: K8s Deep Dive (opcional)
-
-**Objetivo**: Mirar el estado real del cluster cuando la API y los audits no alcanzan.
-
-**Cuándo entrar en esta fase** (Claude debe decidir proactivamente, sin esperar al usuario):
-
-- El deployment está `success` en nullplatform pero el usuario reporta el servicio caído.
-- Mensajes de acción o audit mencionan `CrashLoopBackOff`, `OOMKilled`, `ImagePullBackOff`, timeouts, o problemas de ingress/route.
-- El audit muestra un apply exitoso pero el usuario ve 404/5xx en producción (clase de problema Istio-vs-ALB).
-- El usuario pide explícitamente estado de K8s o logs.
-
-**Herramienta**: `/np-api` + helper `agent-kubectl.sh`.
-
-**Regla de seguridad**: sigue siendo solo lectura. El script server-side ya bloquea verbos que no sean `get`/`logs` y flags peligrosos — no intentes bypass.
-
----
-
-#### Paso A: Resolver el selector del agente
-
-Dado el scope/service/application que estás investigando, encontrar qué selector usa su agente:
-
-1. **Obtener el NRN** de la entidad (ya lo tenés de Fase 2):
-   ```
-   /np-api fetch-api "/scope/{id}"
-   ```
-   → leer `nrn`.
-
-2. **Listar los channels tipo agent para ese NRN**:
-   ```
-   /np-api fetch-api "/notification/channel?nrn={nrn}&showDescendants=true"
-   ```
-   → filtrar `results[] | select(.type == "agent")`.
-
-3. **Para cada agent channel, obtener el detalle**:
-   ```
-   /np-api fetch-api "/notification/channel/{channel_id}"
-   ```
-   → leer `configuration.agent.channel_selectors` (ej: `{cluster: "runtime"}`, `{service: "my-service"}`, `{environment: "production"}`).
-
-4. **Elegir el selector**:
-   - Si hay un único agent channel, usá su `channel_selectors`.
-   - Si hay varios, preferí el que coincide con el tipo de entidad que estás debuggeando (runtime → `cluster=runtime`, service-provisioned → `service=<slug>`).
-   - Si hay ambigüedad real, preguntá al usuario.
-
----
-
-#### Paso B: Ejecutar queries útiles
-
-Pasá al helper el NRN (Paso A.1) y el selector:
-
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/agent-kubectl.sh <verb> --nrn <nrn> [--selector key=value]... -- <kubectl-args>
+```
+np_lake_query {sql: "SELECT date, method, url, status, user_email, request_body, response_body FROM audit_events WHERE date >= now() - INTERVAL 30 DAY AND entity = {entity:String} AND entity_id = {id:String} ORDER BY date", params: {entity: "deployment", id: "<id>"}}
 ```
 
-La respuesta es JSON; el output del kubectl está en `.executions[].results.stdOut`. Leelo, no lo transformes.
+To see every event that touched an application, filter `affected_nrn LIKE '<application nrn>%'` instead. Resolve user names/emails by joining `auth_user`, not by aggregating `audit_events`.
 
-**Queries útiles (no exhaustivo)**:
+**Get**:
+- All events of the entity
+- Who did what and when
+- Failed operations (HTTP errors)
+- Request/response payloads
 
-| Síntoma | Comando sugerido |
-|---------|------------------|
-| Estado de pods de un scope | `get pods -n <ns> -l scope_id=<id>` |
-| Eventos recientes del cluster | `get events -n <ns> --sort-by=.lastTimestamp` |
-| Problema de routing (404 Istio-vs-ALB) | `get httproute -A -l scope_id=<id>` y `get ingress -A -l scope_id=<id>` |
-| Estado de un deployment específico | `get deployment -n <ns> <deployment-name> -o yaml` |
+**Questions to answer**:
+- Who created/modified the entity?
+- Were there failed attempts?
+- What parameters were sent?
+- Were there manual interventions?
+
+---
+
+### Phase 4.5: K8s deep dive (optional)
+
+**Goal**: look at the real cluster state when the API and the audits are not enough.
+
+**When to enter this phase** (decide proactively, without waiting for the user):
+
+- The deployment is `success` in nullplatform but the user reports the service down.
+- Action or audit messages mention `CrashLoopBackOff`, `OOMKilled`, `ImagePullBackOff`, timeouts, or ingress/route problems.
+- The audit shows a successful apply but the user sees 404/5xx in production (Istio-vs-ALB class of problem).
+- The user explicitly asks for K8s state or logs.
+
+**Tool**: `np_create {entity: "controlplane/agent_command", body}`, which sends a command to the agent running in the cluster. Details and bodies: ``np_skill_read {name: "np-api", path: "docs/agent-commands.md"}``. It is a POST, so it goes through only if this connection's token allows it. Confirm with the user before sending: it runs on the customer's infrastructure.
+
+**Safety rule**: still read-only. The agent-side wrappers only accept `get` and `logs` and block dangerous flags. Do not try to bypass them, and send no other command.
+
+---
+
+#### Step A: Resolve the agent selector
+
+Given the scope/service/application you are investigating, find the selector its agent uses:
+
+1. **Get the NRN** of the entity (you have it from Phase 2): ``np_read {entity: "scope", id}``, take `nrn`.
+
+2. **List the agent channels for that NRN**: ``np_list {entity: "notification/channel", filters: {nrn: "<nrn>", type: "agent"}}``. The list already includes descendants.
+
+3. **For each agent channel, get the detail**: ``np_read {entity: "notification/channel", id: "<channel_id>"}``. Take `configuration.agent.channel_selectors` (e.g. `{cluster: "runtime"}`, `{service: "my-service"}`, `{environment: "production"}`).
+
+4. **Pick the selector**:
+   - If there is one agent channel, use its `channel_selectors`.
+   - If there are several, prefer the one matching the entity type you are debugging (runtime → `cluster=runtime`, service-provisioned → `service=<slug>`).
+   - If the ambiguity is real, ask the user.
+
+---
+
+#### Step B: Run useful queries
+
+Send the command with the NRN (Step A.1, always required) and the selector, using the commands `nullplatform/scopes/k8s/kubectl_get`, `nullplatform/scopes/k8s/kubectl_logs` or `nullplatform/scopes/k8s/troubleshooting/dump-status`:
+
+```json
+{"nrn": "<nrn>", "selector": {"cluster": "runtime"},
+ "command": {"type": "exec", "data": {"cmdline": "nullplatform/scopes/k8s/kubectl_get",
+   "arguments": ["pods", "-n", "<ns>", "-l", "scope_id=<id>"]}}}
+```
+
+From the response, take the output from `executions[].results.stdOut`. Read it, don't transform it.
+
+**Useful queries (not exhaustive)**. The command is `kubectl_get` for `get …` and `kubectl_logs` for `logs …`; the text is its `arguments`:
+
+| Symptom | Suggested arguments |
+|---------|---------------------|
+| Pod state of a scope | `get pods -n <ns> -l scope_id=<id>` |
+| Recent cluster events | `get events -n <ns> --sort-by=.lastTimestamp` |
+| Routing problem (404 Istio-vs-ALB) | `get httproute -A -l scope_id=<id>` and `get ingress -A -l scope_id=<id>` |
+| State of a specific deployment | `get deployment -n <ns> <deployment-name> -o yaml` |
 | CrashLoopBackOff | `logs <pod> --tail 200 --previous` |
 | Multi-container crash | `logs <pod> -c <container> --tail 200 --previous` |
-| Filtrar por label | `logs -l app=<label> --tail 100 -c <container>` |
+| Filter by label | `logs -l app=<label> --tail 100 -c <container>` |
 
-**Aclaraciones de argumentos**:
-- El script server-side default a `$K8S_NAMESPACE` si no pasás `-n`, pero para investigaciones es más claro pasar `-n` explícito.
-- Para `logs`: `-f`/`--follow` están bloqueados. Usá `--tail`, `--since`, `--previous`, `-c` para acotar.
-- Para `get` sobre `secret`: el output se fuerza a JSON y se eliminan `.data` / `.stringData` automáticamente. Está bien consultarlo.
+**Argument notes**:
+- The agent defaults to its `$K8S_NAMESPACE` if you pass no `-n`, but for investigations it is clearer to pass `-n` explicitly.
+- For `logs`: `-f`/`--follow` are blocked. Use `--tail`, `--since`, `--previous`, `-c` to narrow.
+- For `get` on `secret`: output is forced to JSON and `.data` / `.stringData` are stripped automatically. It is fine to query it.
+- The agent must be active: check ``np_list {entity: "controlplane/agent", filters: {nrn}}`` and its `heartbeat`.
+- If writes are not enabled on the server, say so and ask the user to run `kubectl` themselves: `needs CLI: kubectl`.
 
 ---
 
-#### Paso C: Alimentar los resultados a Fase 5
+#### Step C: Feed the results into Phase 5
 
-Los hallazgos de K8s (pod names, status, reason, eventos, líneas de log) entran al análisis de Fase 5 junto con los datos de API/audit. Documentá en el timeline:
+The K8s findings (pod names, status, reason, events, log lines) go into the Phase 5 analysis together with the API/audit data. Record them in the timeline:
 
-| Fuente | Tipo de dato |
+| Source | Kind of data |
 |--------|--------------|
-| API | Estado declarativo de la entidad |
-| Audit | Historial de cambios |
-| K8s (esta fase) | Estado real del runtime |
+| API | Declarative state of the entity |
+| Audit | Change history |
+| K8s (this phase) | Real runtime state |
 
 ---
 
-### Fase 5: Análisis
+### Phase 5: Analysis
 
-**Objetivo**: Correlacionar toda la información.
+**Goal**: correlate all the information.
 
-**Actividades**:
+**Activities**:
 
-1. **Construir timeline**: Ordenar todos los eventos cronológicamente
-2. **Identificar discrepancias**: ¿Hay datos inconsistentes?
-3. **Buscar causa raíz**: ¿Qué cambió antes del problema?
-4. **Mapear usuarios**: ¿Quiénes estuvieron involucrados?
+1. **Build a timeline**: order all events chronologically
+2. **Identify discrepancies**: is any data inconsistent?
+3. **Look for the root cause**: what changed before the problem?
+4. **Map users**: who was involved?
 
-**Patrones comunes a buscar**:
+**Common patterns to look for**:
 
-| Patrón | Indicadores |
-|--------|-------------|
-| Configuración incorrecta | Parámetros enviados vs esperados |
-| Timeout | Mucho tiempo entre creación y fallo |
-| Permisos | Errores 403, intentos rechazados |
-| Intervención manual | PATCH para marcar como failed |
-| Inconsistencia de datos | Diferentes valores en diferentes fuentes |
-
----
-
-### Fase 6: Reporte
-
-**Objetivo**: Documentar los hallazgos.
-
-**Usar el template de reporte** (ver abajo).
+| Pattern | Indicators |
+|---------|------------|
+| Wrong configuration | Parameters sent vs expected |
+| Timeout | A long time between creation and failure |
+| Permissions | 403 errors, rejected attempts |
+| Manual intervention | PATCH to mark as failed |
+| Data inconsistency | Different values in different sources |
 
 ---
 
-## Template de Reporte
+### Phase 6: Report
+
+**Goal**: document the findings.
+
+**Use the report template** (below).
+
+---
+
+## Report template
 
 ```markdown
-# {Tipo Entidad} {ID}
-## {Resumen del problema}
+# {Entity type} {ID}
+## {Problem summary}
 
-| Campo | Valor |
+| Field | Value |
 |-------|-------|
-| **Entidad** | {tipo} {id} |
-| **Estado** | {status} |
-| **Fecha investigación** | {hoy} |
+| **Entity** | {type} {id} |
+| **Status** | {status} |
+| **Investigation date** | {today} |
 
 ---
 
-## Resumen Ejecutivo
+## Executive Summary
 
-{2-3 oraciones describiendo qué pasó y por qué}
-
----
-
-## Diagrama de Contexto
-
-{Diagrama ASCII mostrando la jerarquía organizacional y entidades relacionadas}
+{2-3 sentences describing what happened and why}
 
 ---
 
-## Timeline de Eventos
+## Context Diagram
 
-| Fecha/Hora | Evento | Usuario | Status |
-|------------|--------|---------|--------|
-| {timestamp} | {qué pasó} | {quién} | {resultado} |
+{ASCII diagram showing the organizational hierarchy and related entities}
 
 ---
 
-## Hallazgos Clave
+## Event Timeline
 
-1. {Hallazgo principal}
-2. {Hallazgo secundario}
-3. {Hallazgo adicional}
-
----
-
-## Causa Raíz
-
-{Explicación de por qué ocurrió el problema}
+| Date/Time | Event | User | Status |
+|-----------|-------|------|--------|
+| {timestamp} | {what happened} | {who} | {result} |
 
 ---
 
-## Usuarios Involucrados
+## Key Findings
 
-| Usuario | Email | Acciones |
-|---------|-------|----------|
-| {nombre} | {email} | {qué hizo} |
+1. {Main finding}
+2. {Secondary finding}
+3. {Additional finding}
 
 ---
 
-## Recomendaciones
+## Root Cause
 
-| Prioridad | Acción |
-|-----------|--------|
-| Alta | {acción inmediata} |
-| Media | {acción correctiva} |
-| Baja | {mejora preventiva} |
+{Explanation of why the problem occurred}
+
+---
+
+## Users Involved
+
+| User | Email | Actions |
+|------|-------|---------|
+| {name} | {email} | {what they did} |
+
+---
+
+## Recommendations
+
+| Priority | Action |
+|----------|--------|
+| High | {immediate action} |
+| Medium | {corrective action} |
+| Low | {preventive improvement} |
 ```
 
 ---
 
-## Iconos de Referencia
+## Reference icons
 
-| Icono | Significado |
-|-------|-------------|
-| ✅ | OK / Correcto |
-| ⚠️ | Warning / Revisar |
-| ❌ | Error / Fallido |
-| 🔄 | En progreso |
-| 💥 | Causa raíz |
+| Icon | Meaning |
+|------|---------|
+| ✅ | OK / Correct |
+| ⚠️ | Warning / Review |
+| ❌ | Error / Failed |
+| 🔄 | In progress |
+| 💥 | Root cause |
 | 💡 | Insight |
-| 👤 | Usuario |
+| 👤 | User |
 
 ---
 
-## Checklist de Investigación
+## Investigation checklist
 
-Antes de finalizar, verificar:
+Before finishing, verify:
 
-- [ ] ¿Invoqué `np-api`?
-- [ ] ¿Invoqué `np-audits-read`?
-- [ ] ¿Obtuve el estado actual de la entidad?
-- [ ] ¿Obtuve el historial de cambios?
-- [ ] ¿Identifiqué la causa raíz?
-- [ ] ¿Documenté los usuarios involucrados?
-- [ ] ¿Consideré Fase 4.5 (K8s Deep Dive) cuando la API no alcanzaba?
-- [ ] ¿Generé el reporte completo?
+- [ ] Did I load `np-api`?
+- [ ] Did I query `audit_events`?
+- [ ] Did I get the current state of the entity?
+- [ ] Did I get the change history?
+- [ ] Did I identify the root cause?
+- [ ] Did I document the users involved?
+- [ ] Did I consider Phase 4.5 (K8s deep dive) when the API was not enough?
+- [ ] Did I produce the complete report?

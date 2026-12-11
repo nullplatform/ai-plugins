@@ -15,22 +15,21 @@ using platform settings and providers instead.
 - Require that dimensions and their values exist BEFORE creating the runtime configuration
 - Values are stored internally as NRN API profiles
 
-## @endpoint /runtime_configuration
+## @endpoint runtime_configuration (list)
 
-Lists runtime configurations.
+Lists runtime configurations. Tool: `np_list {entity: "runtime_configuration", filters: {nrn: "<nrn>"}}`.
 
 ### Parameters
-- `nrn` (query, required): URL-encoded NRN
+- `nrn` (query, required): NRN
+- `limit`, `offset` (query)
 
 ### Response
 Structure to be confirmed — the endpoint requires elevated permissions with developer tokens.
 With standard API keys it returns `"You're not authorized to perform this operation."`.
 
 ### Example
-```bash
-# Requires elevated permissions (admin or platform team)
-np-api fetch-api "/runtime_configuration?nrn=organization%3D<org>%3Aaccount%3D<acc>"
-```
+`np_list {entity: "runtime_configuration", filters: {nrn: "organization=<org>:account=<acc>"}}`
+(requires elevated permissions: admin or platform team). `np_read {entity: "runtime_configuration", id}` reads one.
 
 ### Notes
 - Without NRN returns `"NRN is required for this endpoint"`
@@ -42,15 +41,17 @@ np-api fetch-api "/runtime_configuration?nrn=organization%3D<org>%3Aaccount%3D<a
 
 ## Relationship with scopes
 
-Runtime configurations are assigned to scopes via:
-- `POST /scope/{id}/runtime_configuration` — Assign a runtime config to a scope
-- `DELETE /scope/{id}/runtime_configuration/{id}` — Remove a runtime config from a scope
+Runtime configurations are assigned to scopes via two operations:
+- Assign a runtime config to a scope
+- Remove a runtime config from a scope
 
 These operations are documented in the official documentation but require elevated permissions.
+`needs CLI: assigning a runtime configuration to a scope, or removing it` — no tool does either
+yet: tell the user, and point them to the official documentation (`np_docs_search {query: "runtime configuration"}`).
 
 ## Relationship with dimensions
 
 Runtime configurations depend on the dimensions system:
-1. Create dimensions and their values first (`/dimension`)
+1. Create dimensions and their values first (`dimension`, see `dimensions.md`)
 2. Create the runtime configuration referencing those dimensions
 3. Scopes that match the dimensions inherit the configuration

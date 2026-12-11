@@ -2,19 +2,18 @@
 
 Remote command execution on agents via control plane.
 
-## @endpoint POST /controlplane/agent_command
+## @endpoint controlplane/agent_command (create)
 
-Executes a command on agents selected by selector.
+Executes a command on the agents matched by a selector.
 
-### Method
-POST (only endpoint that is not GET)
+Tool: `np_create {entity: "controlplane/agent_command", body: {…}}`. It is a POST, so it goes through only if this connection's token allows it; the three known commands only read, but confirm
+with the user before sending (it runs on the customer's infrastructure).
 
-### Request Body
+### Request body
 ```json
 {
-  "selector": {
-    "cluster": "runtime"
-  },
+  "nrn": "organization=1",
+  "selector": {"cluster": "runtime"},
   "command": {
     "type": "exec",
     "data": {
@@ -26,113 +25,62 @@ POST (only endpoint that is not GET)
 ```
 
 ### Fields
-- `selector`: Matches with `channel_selectors` of agents
+- `nrn`: required. NRN that owns the agent: the entity's NRN, or `organization=<org_id>` (organization
+  from `np_auth_status`). For a deployment or scope dump, take the organization from the `nrn` of
+  `np_read {entity: "deployment", id}` / `np_read {entity: "scope", id}` (the part before the first `:`)
+- `selector`: matches the `channel_selectors` of agents
   - `cluster`: runtime (K8s agents)
   - `provisioner`: services (Service agents)
+  - `service`: a specific service agent (e.g. `my-service`)
+  - other organizations use other keys (e.g. `environment`): read the selector from the
+    notification channel config, `np_read {entity: "notification/channel", id}`
 - `command.type`: `exec`
-- `command.data.cmdline`: Script/command to execute
-- `command.data.arguments`: Array of arguments
+- `command.data.cmdline`: script/command to execute
+- `command.data.arguments`: array of arguments
 
-### Known Commands
+### Known commands
 | Command | Purpose |
 |---------|---------|
-| `nullplatform/scopes/k8s/troubleshooting/dump-status` | K8s state dump of a deployment |
-| `nullplatform/scopes/k8s/kubectl_get` | Read-only `kubectl get`. Secret `data`/`stringData` stripped from output. |
-| `nullplatform/scopes/k8s/kubectl_logs` | Read-only `kubectl logs`. Streaming (`-f`/`--follow`) blocked. |
+| `nullplatform/scopes/k8s/troubleshooting/dump-status` | K8s state dump of a deployment (`--deployment-id`) or a scope (`--scope-id`), plus `--k8s-namespace` |
+| `nullplatform/scopes/k8s/kubectl_get` | Read-only `kubectl get`. Secret `data`/`stringData` stripped from output |
+| `nullplatform/scopes/k8s/kubectl_logs` | Read-only `kubectl logs`. Streaming (`-f`/`--follow`) rejected by the wrapper |
 
-### Selector → Agent Channel Mapping
+Only `get` and `logs` verbs exist. Do not send other commands.
+
+### Selector → agent channel mapping
 ```
 selector: {cluster: runtime}      →  K8s agents
 selector: {provisioner: services} →  Service agents
 ```
 
-### Example
-```bash
-# This is a POST, requires direct curl or special script
-curl -X POST "https://api.nullplatform.com/controlplane/agent_command" \
-  -H "Authorization: Bearer $NP_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "selector": {"cluster": "runtime"},
-    "command": {
-      "type": "exec",
-      "data": {
-        "cmdline": "nullplatform/scopes/k8s/troubleshooting/dump-status",
-        "arguments": ["--deployment-id", "12345", "--k8s-namespace", "nullplatform"]
-      }
-    }
-  }'
+### Examples
+
+Deployment dump (bodies for `np_create`):
+```json
+{"nrn": "<nrn>", "selector": {"cluster": "runtime"},
+ "command": {"type": "exec", "data": {"cmdline": "nullplatform/scopes/k8s/troubleshooting/dump-status",
+   "arguments": ["--deployment-id", "<deployment_id>", "--k8s-namespace", "nullplatform"]}}}
+```
+Scope dump: same with `"arguments": ["--scope-id", "<scope_id>", "--k8s-namespace", "nullplatform"]`.
+
+`kubectl_get` targeted by service selector:
+```json
+{"nrn": "<nrn>", "selector": {"service": "my-service"},
+ "command": {"type": "exec", "data": {"cmdline": "nullplatform/scopes/k8s/kubectl_get",
+   "arguments": ["pods", "-n", "nullplatform"]}}}
 ```
 
-### Example: kubectl_get (targeted by service selector)
-
-```bash
-curl -X POST "https://api.nullplatform.com/controlplane/agent_command" \
-  -H "Authorization: Bearer $NP_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "selector": {"service": "my-service"},
-    "command": {
-      "type": "exec",
-      "data": {
-        "cmdline": "nullplatform/scopes/k8s/kubectl_get",
-        "arguments": ["pods", "-n", "nullplatform"]
-      }
-    }
-  }'
+`kubectl_logs`, last 200 lines of the previous container (CrashLoopBackOff triage):
+```json
+{"nrn": "<nrn>", "selector": {"cluster": "runtime"},
+ "command": {"type": "exec", "data": {"cmdline": "nullplatform/scopes/k8s/kubectl_logs",
+   "arguments": ["my-pod", "--tail", "200", "--previous"]}}}
 ```
 
-Response carries stdout in `.executions[].results.stdOut` (pod list). Use the `agent-kubectl.sh` helper instead of raw curl whenever possible.
-
-### Example: kubectl_logs (runtime cluster)
-
-```bash
-curl -X POST "https://api.nullplatform.com/controlplane/agent_command" \
-  -H "Authorization: Bearer $NP_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "selector": {"cluster": "runtime"},
-    "command": {
-      "type": "exec",
-      "data": {
-        "cmdline": "nullplatform/scopes/k8s/kubectl_logs",
-        "arguments": ["my-pod", "--tail", "200", "--previous"]
-      }
-    }
-  }'
-```
-
-`--follow` / `-f` are rejected by the agent wrapper to keep the call bounded.
-
-### Helper Scripts
-
-There are scripts in `scripts/` for simplification:
-
-**deploy-agent-dump.sh** - Deployment dump:
-```bash
-./scripts/deploy-agent-dump.sh <deployment_id> [nrn] [selector_key] [selector_value]
-```
-
-**scope-agent-dump.sh** - Scope dump:
-```bash
-./scripts/scope-agent-dump.sh <scope_id> [nrn] [selector_key] [selector_value]
-```
-Without an `nrn`, both search the agent in the organization of the deployment or scope (read from its NRN).
-
-**agent-kubectl.sh** - Read-only kubectl via agent:
-```bash
-# get: pods in a namespace (default selector cluster=runtime)
-./scripts/agent-kubectl.sh get --nrn organization=1 -- pods -n nullplatform
-
-# get: target a specific service agent
-./scripts/agent-kubectl.sh get --nrn organization=1 --selector service=my-service -- pods -n nullplatform
-
-# logs: last 200 lines of previous container (CrashLoopBackOff triage)
-./scripts/agent-kubectl.sh logs --nrn organization=1:account=2 --selector cluster=runtime -- my-pod --tail 200 --previous
-```
-Verbs are limited to `get` and `logs`. `--nrn` is required: the NRN that owns the agent (the entity's NRN, or `organization=<org_id>`). See the script header for full flag reference.
+From the response, take the output from `executions[].results.stdOut`.
 
 ### Notes
 - Executes directly on the client's K8s infrastructure
 - Useful when API info is insufficient
-- Requires the agent to be active and reachable
+- Requires the agent to be active and reachable: check `np_list {entity: "controlplane/agent", filters: {nrn}}` and its `heartbeat`
+- `kubectl` run by the user against their own cluster is `needs CLI: kubectl`

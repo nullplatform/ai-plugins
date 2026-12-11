@@ -1,10 +1,17 @@
 ---
 name: np-report
-description: Generate, modify, and persist nullplatform dynamic reports (dashboards) to the Reports API. Use whenever the user asks to create, update, list, publish, or delete a report/dashboard/visualization/metrics view backed by the nullplatform Customer Lake. Generates the full report definition JSON (JSON Schema + ui_schema + SQL queries) itself — no MCP — validates queries best-effort against the Lake, and saves a draft via the Reports API.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/*.sh), Bash(${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/*.sh), Write, Read, Edit, AskUserQuestion
+description: Generate, modify, and persist nullplatform dynamic reports (dashboards) to the Reports API. Use whenever the user asks to create, update, list, publish, or delete a report/dashboard/visualization/metrics view backed by the nullplatform Customer Lake. Generates the full report definition JSON (JSON Schema + ui_schema + SQL queries) itself, validates queries best-effort against the Lake, and saves a draft via the Reports API.
+mcp:
+  status: partial
+  ported_from: 13196ba
+  needs_cli:
+    - "list report categories (GET /report_category is not in the public API catalog, so np_list cannot reach it)"
+  drop: []
 ---
 
 # np-report
+
+> **How this skill runs.** Every nullplatform call here is a tool of the nullplatform MCP server (`np_list`, `np_read`, `np_lake_query`, …). If you do not have those tools, the server is not connected: stop, tell the user this skill needs the nullplatform MCP server of their organization, and send them to [Connect an AI assistant to nullplatform](https://docs.nullplatform.com/docs/mcp-server), which gives their organization's URL and the steps for their assistant. Continue once the tools are there. A step marked `needs CLI` is one those tools cannot do. If it gives a command and you have a shell, run it; otherwise tell the user what the step says to do and continue with what they send back.
 
 Generate nullplatform dynamic reports and persist them to the Reports API. The frontend renders
 them natively with `DynamicForm`; this skill produces the definition and saves it — it does not render.
@@ -12,8 +19,9 @@ them natively with `DynamicForm`; this skill produces the definition and saves i
 ## STOP — READ FIRST
 
 1. **You write the JSON yourself.** No widget builders, no `validate_report`, no
-   temporary merge operations, no MCP. Write one report definition file and persist it via
-   `fetch_np_api_url.sh` (see Step 5).
+   temporary merge operations. Build one report definition and persist it with `np_create` /
+   `np_patch` (see Step 6). There is no file to write: the definition is the `body` of the call.
+   If the user wants to keep it, return the JSON in your answer.
 2. **The API key is `ui_schema`** (snake_case only).
 3. **Queries** are `{ source, params?, target, mapping? }`; `params.<ph> = { "scope": "#/properties/<filter>" }`;
    SQL uses `{name:Type}` placeholders and ends with `FORMAT JSON`.
@@ -21,7 +29,7 @@ them natively with `DynamicForm`; this skill produces the definition and saves i
 5. **Default save is a draft.** Publishing is a separate explicit command.
 6. **Always confirm before you persist.** Never create, update, or publish a report without first
    showing the user the plan and getting an explicit "yes" (see Workflow Step 3). Anything ambiguous
-   is a question, not a guess.
+   is a question, not a guess. `np_create` / `np_patch` / `np_delete` go through only if this connection's token allows them.
 7. **A persisted `source` MUST be a single executable read statement** — one `SELECT` or `WITH … SELECT`
    that ends in `FORMAT JSON`. NEVER store `EXPLAIN`, a trailing `;`, SQL comments, or more than one
    statement. The Lake rejects those at render time with `DB::Exception: SQL statement is not allowed`,
@@ -48,19 +56,14 @@ mixed. Narrate to the user in the language they are writing to you.
 - **Default a time-period filter to a date-range picker (From/To)** — `format: "date-range"` with the `parseDateTimeBestEffortOrNull` + `coalesce` SQL pattern (see `docs/filters-reference.md` § Date Range Picker Filter). It lets the client pick arbitrary from/to dates, matching the rest of the product. Use a fixed numeric-days enum (7/14/30) ONLY when the client explicitly asks for preset buttons.
 - **Numeric filters arrive as possibly-empty strings — NEVER type a filter placeholder as `{x:UInt32}`/`{x:Int32}`.** The frontend sends the raw value and an unset filter arrives as `""`, which cannot cast to a numeric type → the Lake rejects the statement with `SQL statement is not allowed` (403) at render. Read it as `String` and cast defensively with a fallback: `INTERVAL if(toUInt32OrZero({days:String}) = 0, 7, toUInt32OrZero({days:String})) DAY` (fallback = the filter's `default`); free-form numbers use `toInt32OrZero`/`toFloat64OrZero`. Details: `docs/filters-reference.md` § Numeric filters.
 - Deployment has no `application_id` — join via `core_entities_scope.application_id = core_entities_application.app_id`.
-- Full recipes: `docs/lake-query-recipes.md`. Column/table reference: the sibling `np-lake` skill's `docs/SCHEMA.md`.
+- Full recipes: `docs/lake-query-recipes.md`. Column/table reference: `np_skill_read {name: "np-lake", path: "docs/SCHEMA.md"}`.
 - Post-persist, verify the dashboard actually renders — see `docs/verification.md`.
 
 ## Authentication
 
-The report is stored per-organization, resolved from your token. Before any API call, verify auth:
-
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/check_auth.sh
-```
-
-If it fails, tell the user to `export NP_API_KEY='...'` (Platform Settings → API Keys) or
-`export NP_TOKEN='...'` and re-run. Never ask for a token in chat.
+The report is stored per-organization, resolved from the server's session. Before any API call, check
+auth with `np_auth_status {}`. If there is no usable session, tell the user the server's credentials
+need fixing (Platform Settings → API Keys). Never ask for a token in chat.
 
 ## Workflow
 
@@ -76,7 +79,7 @@ ambiguous after classifying, ask before going further — it is always cheaper t
 than to build the wrong dashboard.
 
 ### 2. Check auth
-Run `check_auth.sh`. Stop if it fails and tell the user how to set `NP_API_KEY`/`NP_TOKEN`.
+`np_auth_status {}`. Stop if there is no session and tell the user the server's credentials need fixing.
 
 ### 3. Propose the plan and GET EXPLICIT CONFIRMATION (mandatory gate)
 Gather the dashboard's content according to the Step 1 classification, then present a short plan and
@@ -85,8 +88,8 @@ Gather the dashboard's content according to the Step 1 classification, then pres
 - **specific request →** propose a complete default dashboard (KPIs + charts + a detail table)
   inferred from the subject, list its widgets and filters, and ask the user to confirm or tweak
   ("drop the donut", "add top apps"). A single round is expected when it is already right.
-- **vague request →** first use `AskUserQuestion` (`multiSelect: true`) to offer a menu of candidate
-  widgets/metrics grouped as KPIs / trend / breakdowns / detail table; let the user assemble the
+- **vague request →** first ask the user to pick from a menu of candidate widgets/metrics grouped
+  as KPIs / trend / breakdowns / detail table (several may be chosen); let the user assemble the
   set; THEN present the assembled plan for confirmation.
 
 The plan (either path) states, in the user's language:
@@ -106,8 +109,7 @@ Do NOT proceed to Step 4 until the user confirms. If they change something, upda
 re-confirm. This gate applies to create, update, and publish alike.
 
 ### 4. Design the definition
-Write the definition to a temp file, e.g. `${TMPDIR:-/tmp}/np-report-<slug>.json`, using the `Write`
-tool, in the confirmed language and visibility. Shape (see `docs/json-schema-reference.md` for the full contract):
+Compose the definition in the confirmed language and visibility. Shape (see `docs/json-schema-reference.md` for the full contract):
 
 ```json
 {"name":"...","slug":"...","description":"...","schema":{"type":"object","properties":{}},"ui_schema":{"type":"VerticalLayout","elements":[]},"queries":{},"visibility":"user","category_id":null,"nrn_level":"organization"}
@@ -123,20 +125,17 @@ Use `docs/widget-cookbook.md` for widget shapes and enrichment rules, `docs/filt
 filters, `docs/lake-query-recipes.md` for SQL. A dashboard that covers several independently-read
 views belongs in tabs (`Categorization` + `Category`) rather than one long scroll — see
 `docs/widget-cookbook.md` § "Pattern 12: Tabbed sections" for the shape and its four silent traps. Apply the enrichment rules (backgrounds, thresholds,
-axis labels, chip formatters, section headers). To assign a category, run
-`${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh "/report_category"` and pick a
-matching `id`.
+axis labels, chip formatters, section headers). To assign a category, the upstream skill lists
+the report categories and picks a matching `id`; `needs CLI: report category listing` (no tool reaches
+it). Ask the user for a category id if they have one, otherwise leave `category_id` null.
 
 ### 4.5 Idempotent pre-create check (new reports only)
 Before creating a NEW report, list existing reports and look for a **same-slug** match — the slug
 is derived deterministically from the title, so re-running the same request yields the same slug:
-
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh "/report?visibility=user&limit=100"
-```
+`np_list {entity: "report", filters: {visibility: "user", limit: 100}}`.
 
 If a report with the same `slug` already exists, show it and ask the user: **update it in place
-(`PATCH /report/<id>`)** or **create a distinct new report** (change the title so the slug differs).
+(`np_patch`)** or **create a distinct new report** (change the title so the slug differs).
 Default to updating. Use only exact slug matching — never fuzzy subject matching, which collides.
 This gate does not apply to an explicit `/np-report update <id>` (the id is already known).
 
@@ -144,8 +143,8 @@ This gate does not apply to an explicit `/np-report update <id>` (the id is alre
 Every query MUST be validated before it is persisted. **Run the binding check first** — it is static
 (no Lake, no token) and catches what no amount of query running can: every `target` resolves to a
 declared property of the right shape, and every data widget is targeted by some query. See
-`docs/verification.md` § "Step 0". A binding failure caught here costs nothing; caught after `POST`
-it costs a `PATCH`.
+`docs/verification.md` § "Step 0". A binding failure caught here costs nothing; caught after
+`np_create` it costs an `np_patch`.
 
 Then show the user a per-query checklist as you go, e.g.:
 
@@ -156,77 +155,59 @@ Queries:
   [✗] deploys-per-day — validation failed (fixing…)
 ```
 
-For each query, run an EXPLAIN via the sibling np-lake script. **Validate the EXACT statement you will
+For each query, run an EXPLAIN with `np_lake_query`. **Validate the EXACT statement you will
 persist, minus its trailing `FORMAT JSON`** — never add anything the persisted query won't have. Run it
-**twice**: once with every `{name:Type}` placeholder set to the filter's `default`, and **once with every
-filter placeholder EMPTY (`--param x=`)**. The empty run is mandatory: on first render the frontend
+**twice**: once with every `{name:Type}` placeholder set to the filter's `default`, and **once with
+every filter placeholder EMPTY (`""`)**. The empty run is mandatory: on first render the frontend
 sends unset filters as `""`, and a numeric placeholder typed as `{x:UInt32}` passes the default run but
 fails the empty run with `SQL statement is not allowed` — exactly the class of bug the empty run exists
 to catch. If the empty run fails, fix the SQL (read numeric params as `String` + `toUInt32OrZero`/
 `toInt32OrZero` with a fallback — see `docs/filters-reference.md` § Numeric filters), never the default.
 
-```bash
-# default run
-${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh --param days=30 --param environment='' \
-  "EXPLAIN SELECT count() AS total FROM core_entities_deployment FINAL WHERE _deleted = 0 AND created_at > now() - INTERVAL if(toUInt32OrZero({days:String}) = 0, 30, toUInt32OrZero({days:String})) DAY"
-# empty run (what the FE actually sends on first render) — MUST also pass
-${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh --param days= --param environment= \
-  "EXPLAIN SELECT count() AS total FROM core_entities_deployment FINAL WHERE _deleted = 0 AND created_at > now() - INTERVAL if(toUInt32OrZero({days:String}) = 0, 30, toUInt32OrZero({days:String})) DAY"
+```
+np_lake_query {sql: "EXPLAIN SELECT count() AS total FROM core_entities_deployment FINAL WHERE _deleted = 0 AND created_at > now() - INTERVAL if(toUInt32OrZero({days:String}) = 0, 30, toUInt32OrZero({days:String})) DAY", params: {days: "30", environment: ""}}
+np_lake_query {sql: <same statement>, params: {days: "", environment: ""}}   // what the FE sends on first render — MUST also pass
 ```
 
 - **On failure** → fix the SQL and retry (max 2 rounds per query); if it still fails, **drop that
   widget**, mark it `[✗] removed` in the checklist, and note it in the final summary. Never persist a
   query that did not validate — an unvalidated query becomes a raw `SQL statement is not allowed` error
   in the user's dashboard.
-- **If the Lake is unreachable / no auth / `NO_TOKEN`** → tell the user validation was skipped and that
+- **If the Lake is unreachable / no auth** → tell the user validation was skipped and that
   queries are unverified; ask whether to persist anyway (do not silently save unverified queries).
 - Persisted `source` is the plain `SELECT`/`WITH` (WITH the `FORMAT JSON`) — never the `EXPLAIN` form.
 
 ### 6. Persist (draft)
-Transport is the sibling np-api script: `${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh`.
-Write the report definition to a temp file, e.g. `${TMPDIR:-/tmp}/np-report-<slug>.json` (see Step 3),
-and pass it with `--data @<file>`.
+Writes: `np_create` / `np_patch` / `np_delete` go through only if this connection's token allows them.
+Confirm with the user first (Step 3). The definition is the `body`.
 
-- **New report:**
-  ```bash
-  ${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --data @<file> "/report"
-  ```
-  → captures the returned `id`.
-- **Modify existing (id known):**
-  ```bash
-  ${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh "/report/<id>"
-  ```
-  → merge the changes into the definition file →
-  ```bash
-  ${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method PATCH --data @<file> "/report/<id>"
-  ```
-- Listing:
-  ```bash
-  ${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh "/report?visibility=<v>&category_id=<c>&limit=<n>&offset=<o>"
-  ```
+- **New report:** `np_create {entity: "report", body: <definition>}` → take the returned `id`.
+- **Modify existing (id known):** `np_read {entity: "report", id}`, merge the changes into the
+  definition, then `np_patch {entity: "report", id, body: <changed fields or full definition>}`.
+- **Listing:** `np_list {entity: "report", filters: {visibility, limit, offset}}`. The list omits
+  `schema`, `ui_schema` and `queries`; `np_read` returns them. There is no `category_id` filter on
+  the list operation; filter by `category_id` from the returned rows.
 
 ### 7. Post-persist render verification (mandatory before Confirm)
-"Saved" is not "renders". Re-fetch the saved report and run the verification in
-`docs/verification.md`: first the static **binding check** (every `target` resolves and its shape
-matches its widget), then each query twice — once with every filter placeholder EMPTY (what the FE
-sends on first load) and once with the defaults. Report the per-widget status table
+"Saved" is not "renders". Re-fetch the saved report (`np_read {entity: "report", id}`) and run the
+verification in `docs/verification.md`: first the static **binding check** (every `target` resolves
+and its shape matches its widget), then each query twice — once with every filter placeholder EMPTY
+(what the FE sends on first load) and once with the defaults. Report the per-widget status table
 (binding / ✓ renders / ⚠ empty / ✗ error) and the real KPI values the user will see.
 
 - Any **✗ binding** means the widget renders blank however well the query runs — fix the schema and
-  `PATCH`, then re-verify. A returning query is not evidence that its widget renders.
-- Any **✗ error** means the dashboard is broken in the UI — fix the SQL and `PATCH` the report, then
-  re-verify. Never declare a report done while a query errors.
+  `np_patch`, then re-verify. A returning query is not evidence that its widget renders.
+- Any **✗ error** means the dashboard is broken in the UI — fix the SQL and `np_patch` the report,
+  then re-verify. Never declare a report done while a query errors.
 - Apply the **empty / anomalous data guards** from `docs/verification.md`: explain 0-row widgets and
   extreme rates so a genuine result is never mistaken for a broken report.
-- If the Lake is unreachable / token expired, say the render check was skipped and the report is
-  unverified.
+- If the Lake is unreachable / the session is expired, say the render check was skipped and the
+  report is unverified.
 
 ### 8. Confirm
 Report the `id`, name, what it contains (filters, KPIs, charts, tables), any dropped widgets, and that
-it is saved as a **draft** — publishing is:
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --data '{}' "/report/<id>/publish"
-```
+it is saved as a **draft** — publishing is `np_create {entity: "report/publish", id, body: {}}`
+(a write: only after the user asks).
 
 ## Commands
 
@@ -237,7 +218,6 @@ ${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --
 - `/np-report delete <id>` — soft-delete a report.
 - `/np-report publish <id>` — publish the current draft.
 - `/np-report versions <id>` — list published versions.
-- `/np-report categories` — list categories.
+- `/np-report categories` — list categories (`needs CLI: report category listing`).
 
-All commands run through the np-api `fetch_np_api_url.sh` script. See `docs/api-reference.md` for the
-exact invocations.
+All commands run through the `np_*` tools. See `docs/api-reference.md` for the exact calls.

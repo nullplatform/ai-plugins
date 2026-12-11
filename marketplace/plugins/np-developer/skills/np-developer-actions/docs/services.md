@@ -1,25 +1,24 @@
 # Services (Provisioning)
 
-Acciones de escritura para provisionar nuevos servicios de infraestructura (databases, colas, caches, etc.).
+Write actions to provision new infrastructure services (databases, queues, caches, etc.).
 
-## @action POST /service
+Writes (`np_create`, `np_patch`, `np_delete`) go through only if this connection's token allows them. Confirm with the user first.
 
-Crea un nuevo servicio de infraestructura en una aplicacion.
+## @action Create a service
 
-### Flujo obligatorio de creacion
+Creates a new infrastructure service in an application.
 
-**IMPORTANTE**: Crear un servicio requiere un proceso de discovery previo para identificar
-los tipos de servicio disponibles y sus schemas de configuracion. NO asumir service specification IDs ni schemas.
+### Mandatory creation flow
 
-> **IMPORTANTE**: Este flujo usa `/np-lake` y `/np-api fetch-api` para LECTURA (discovery, pasos 0-4)
-> y `/np-developer-actions exec-api` para ESCRITURA (paso 7). NUNCA usar `curl` ni
-> `/np-api` para operaciones POST/PUT/DELETE.
+**IMPORTANT**: creating a service needs prior discovery to identify the available service types and their configuration schemas. Do NOT assume service specification ids or schemas.
 
-> **Tip:** los pasos de discovery son consultas **independientes** (service specifications, action specs, dimensions) y pueden ejecutarse **en paralelo**. Medido en uso real, paralelizar 4 queries reduce el tiempo total ~3× respecto a serie, con resultados idénticos.
+> Discovery (steps 0-4) uses `np_lake_query` / `np_list` / `np_read`. The write (step 7) uses `np_create`.
 
-#### Paso 0: Buscar servicios existentes por nombre (np-lake)
+> **Tip:** the discovery steps are **independent** queries (service specifications, action specs, dimensions): issue them **in parallel**.
 
-Antes de crear, verificar si ya existe un servicio similar (evitar duplicados):
+#### Step 0: Find existing services by name (lake)
+
+Before creating, check whether a similar service exists (avoid duplicates):
 
 ```sql
 SELECT s.id, s.name, s.slug, s.status, s.type,
@@ -27,84 +26,67 @@ SELECT s.id, s.name, s.slug, s.status, s.type,
 FROM services_services AS s FINAL
 JOIN services_service_specifications AS ss FINAL ON s.specification_id = ss.id
 WHERE s._deleted = 0 AND s.deleted_at IS NULL
-AND s.entity_nrn LIKE '%application={app_id}%'
+AND s.entity_nrn LIKE {app_pattern:String}
 ORDER BY s.name
 LIMIT 20
 ```
 
-Filtrar por nombre o tipo: `AND (s.name ILIKE '%postgres%' OR ss.name ILIKE '%postgres%')`
+with `params: {app_pattern: "%application=<app_id>%"}`. Filter by name or type: `AND (s.name ILIKE {term:String} OR ss.name ILIKE {term:String})`.
 
-Ejecutar via `/np-lake`. Si np-lake no esta disponible, continuar con Paso 1.
+If the lake is unavailable, continue with step 1.
 
-#### Paso 1: Obtener datos de la aplicacion
+#### Step 1: Application data
 
-```bash
-np-api fetch-api "/application/<app_id>"
-```
+`np_read {entity: "application", id: "<app_id>"}`
 
-Del NRN extraer `organization_id`, `account_id`, `namespace_id`.
-El NRN completo de la aplicacion se usara como `entity_nrn` del service.
+From the NRN take `organization_id`, `account_id`, `namespace_id`. The application's full NRN is used as the service's `entity_nrn`.
 
-#### Paso 2: Listar service specifications disponibles
+#### Step 2: List available service specifications
 
-Los tipos de servicio NO son fijos. Cada organizacion/account puede tener diferentes tipos.
-Se descubren consultando service_specifications filtradas por NRN a nivel de aplicacion y `type=dependency`.
+Service types are NOT fixed. Each organization/account can have different types. Discover them by reading service_specifications filtered by the application-level NRN and `type=dependency`:
 
-```bash
-np-api fetch-api "/service_specification?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>%3Anamespace%3D<ns_id>%3Aapplication%3D<app_id>&type=dependency&limit=100"
-```
+`np_list {entity: "service_specification", filters: {nrn: "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>", type: "dependency", limit: 100}}`
 
-> **np-lake**: Buscar service specification por nombre:
+> **Lake**: find a service specification by name:
 > ```sql
 > SELECT id, name, slug, type
 > FROM services_service_specifications FINAL
 > WHERE _deleted = 0 AND deleted_at IS NULL
-> AND name ILIKE '%postgres%'
+> AND name ILIKE {term:String}
 > LIMIT 20
 > ```
-> Nota: np-lake tiene specs pero NO tiene `action_specification` con schemas de parametros.
-> El Paso 4 (get action schema) sigue con np-api.
+> Note: the lake has specs but NOT the `action_specification` with parameter schemas. Step 4 (get the action schema) stays with `np_list`.
 
-**NOTA**: El filtro `type=dependency` excluye specifications de tipo `scope` (que son para crear scopes, no servicios de infraestructura). El NRN a nivel de aplicacion es el que usa el frontend.
+**NOTE**: the `type=dependency` filter excludes `scope`-type specifications (those create scopes, not infrastructure services). The application-level NRN is what the frontend uses.
 
-Mostrar al usuario la lista de service specifications disponibles con:
+Show the user the available service specifications with:
 
-| # | Nombre | Categoria | Sub-categoria | Provider |
-|---|--------|-----------|---------------|----------|
+| # | Name | Category | Sub-category | Provider |
+|---|------|----------|--------------|----------|
 
-Donde:
-- **Nombre**: `name` del service specification (ej: "SQS Queue", "Postgres DB", "Redis")
-- **Categoria**: `selectors.category` (ej: "Database", "Messaging Services")
-- **Sub-categoria**: `selectors.sub_category` (ej: "Relational Database", "Message Queue", "In-memory Cache")
-- **Provider**: `selectors.provider` (ej: "AWS", "GCP", "K8S")
+Where:
+- **Name**: the service specification's `name` (e.g. "SQS Queue", "Postgres DB", "Redis")
+- **Category**: `selectors.category` (e.g. "Database", "Messaging Services")
+- **Sub-category**: `selectors.sub_category` (e.g. "Relational Database", "Message Queue", "In-memory Cache")
+- **Provider**: `selectors.provider` (e.g. "AWS", "GCP", "K8S")
 
-Si el usuario pidio algo especifico (ej: "crear una base de datos"), filtrar la lista por nombre o categoria.
+If the user asked for something specific (e.g. "create a database"), filter the list by name or category.
 
-#### Paso 3: Preguntar al usuario que tipo de servicio quiere crear
+#### Step 3: Ask which service type to create
 
-Usando `AskUserQuestion`, mostrar los service specifications priorizados (max 4 opciones por pregunta).
-Si hay mas de 4, agrupar por categoria o mostrar los mas relevantes primero.
+Ask the user, showing the prioritized service specifications (max 4 options per question). If more than 4, group by category or show the most relevant first.
 
-#### Paso 4: Obtener schema de configuracion y dimensions
+#### Step 4: Configuration schema and dimensions
 
-Ejecutar tres consultas en paralelo:
+Three parallel reads:
 
-```bash
-# Detalle del service specification (attributes schema, dimensions, etc.)
-np-api fetch-api "/service_specification/<spec_id>?application_id=<app_id>"
+- Service specification detail (attributes schema, dimensions, etc.): `np_read {entity: "service_specification", id: "<spec_id>"}` (the API also accepts `application_id` as a query param on this read; `np_read` cannot pass it)
+- Action specifications (to get the CREATE action's schema → the form fields): `np_list {entity: "service_specification/action_specification", params: {serviceSpecificationId: "<spec_id>"}}`
+- Available dimensions: `np_list {entity: "dimension", filters: {nrn: "organization=<org_id>:account=<acc_id>"}}`
 
-# Action specifications (para obtener el schema de la CREATE action → campos del formulario)
-np-api fetch-api "/service_specification/<spec_id>/action_specification"
+**From the action specifications**, keep the `type: "create"` one. Its `parameters.schema` defines the **input parameters** for creating the service. These are the fields the user must fill (equals the UI form).
 
-# Dimensions disponibles
-np-api fetch-api "/dimension?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>"
-```
-
-**De las action specifications**, filtrar la de `type: "create"`. Su campo `parameters.schema` define
-los **parametros de entrada** para la creacion del servicio. Estos son los campos que el usuario
-debe completar (equivale al formulario de la UI).
-
-Ejemplo para SQS Queue, la action spec `Create SQS Queue` tiene:
+Example for SQS Queue, the `Create SQS Queue` action spec has:
 
 ```json
 {
@@ -120,140 +102,132 @@ Ejemplo para SQS Queue, la action spec `Create SQS Queue` tiene:
 }
 ```
 
-#### Cómo leer un `parameters.schema` de action spec
+#### How to read an action spec `parameters.schema`
 
-El `parameters.schema` de la CREATE action spec es un JSON Schema estándar que define los **inputs** que el cliente debe armar. Es la fuente de verdad que se mapea a preguntas al usuario (vía `AskUserQuestion`) y finalmente al body del `POST /service/{id}/action`. Los campos varían por proveedor — cada service specification tiene su propio schema, y el ejemplo de SQS arriba es sólo ilustrativo.
+The CREATE action spec's `parameters.schema` is a standard JSON Schema defining the **inputs** the client must build. It is the source of truth that maps to questions for the user and finally to the body of the service action create. Fields vary by provider: each service specification has its own schema, and the SQS example above is only illustrative.
 
-Guía de lectura:
+Reading guide:
 
-| En el schema... | Se traduce a... |
+| In the schema... | Translates to... |
 | --- | --- |
-| `required: ["X", "Y"]` | Los campos `X` e `Y` son preguntas obligatorias (a menos que tengan `default`) |
-| `properties.X.default: <v>` | Se puede omitir: si no se envía, el backend usa `<v>` |
-| `properties.X.enum: [a, b, c]` | Opciones válidas — presentar como pregunta con esas tres opciones |
-| `properties.X.oneOf: [{const: a, title: "T"}, ...]` | Igual que enum, pero con título amigable para la UI |
-| `properties.X.anyOf: [{const: ...}, {type: "number", minimum: ...}]` | Enum con fallback libre: opciones predefinidas o cualquier valor que respete el subschema |
-| `properties.X.description` | Texto útil para el prompt al usuario |
-| `properties.X.type: "object"` con `properties.X.properties` | Objeto anidado: repetir el mismo análisis un nivel adentro |
+| `required: ["X", "Y"]` | Fields `X` and `Y` are mandatory questions (unless they have a `default`) |
+| `properties.X.default: <v>` | Can be omitted: if not sent, the backend uses `<v>` |
+| `properties.X.enum: [a, b, c]` | Valid options: present as a question with those three options |
+| `properties.X.oneOf: [{const: a, title: "T"}, ...]` | Same as enum, but with a friendly title for the UI |
+| `properties.X.anyOf: [{const: ...}, {type: "number", minimum: ...}]` | Enum with free fallback: predefined options or any value meeting the subschema |
+| `properties.X.description` | Useful text for the prompt to the user |
+| `properties.X.type: "object"` with `properties.X.properties` | Nested object: repeat the same analysis one level in |
 
-**Regla práctica:** copiar los nombres de las keys **textualmente** desde el schema. No normalizar, no corregir ortografía, no pluralizar. Si el schema declara una property mal escrita (ej. `permisions` en lugar de `permissions`), hay que enviarla exactamente así — de lo contrario el backend la ignora silenciosamente y usa defaults, produciendo un provisioning que "pasa" pero con la configuración equivocada.
+**Practical rule:** copy the key names **verbatim** from the schema. Don't normalize, don't fix spelling, don't pluralize. If the schema declares a misspelled property (e.g. `permisions` instead of `permissions`), it must be sent exactly like that; otherwise the backend silently ignores it and uses defaults, producing a provisioning that "passes" but with the wrong configuration.
 
-Este patrón aplica tanto a CREATE action specs de servicios como a CREATE action specs de links (ver `service-links.md`).
+This pattern applies to service CREATE action specs and to link CREATE action specs (see `service-links.md`).
 
-Los `results.schema` de la action spec definen lo que el agent devuelve despues del provisioning
-(ej: `queue_arn`, `dead_letter_arn`). Estos se mapean a los `attributes` del service via el campo `target`.
+The action spec's `results.schema` defines what the agent returns after provisioning (e.g. `queue_arn`, `dead_letter_arn`). These map to the service's `attributes` through the `target` field.
 
-**Del service specification**, obtener:
-- `attributes.schema`: schema de los atributos del service (salida, no entrada)
-- `dimensions`: restricciones de dimensions del service
-- `use_default_actions`: si tiene action specs auto-generadas
+**From the service specification**, take:
+- `attributes.schema`: schema of the service attributes (output, not input)
+- `dimensions`: the service's dimension restrictions
+- `use_default_actions`: whether it has auto-generated action specs
 
-#### Paso 5: Preguntar nombre, dimensions y configuracion
+#### Step 5: Ask name, dimensions and configuration
 
-Usando `AskUserQuestion`:
+Ask the user:
 
-1. **Nombre del servicio**: pedir un nombre descriptivo
-2. **Dimensions**: proponer dimensions basadas en las disponibles (ej: environment=production)
-3. **Parametros de configuracion**: presentar los campos de `parameters.schema` de la CREATE action spec con sus defaults
+1. **Service name**: ask for a descriptive name
+2. **Dimensions**: propose dimensions based on the available ones (e.g. environment=production)
+3. **Configuration parameters**: present the fields of the CREATE action spec's `parameters.schema` with their defaults
 
-#### Paso 6: Confirmar con el usuario
+#### Step 6: Confirm with the user
 
-Mostrar los bodies completos que se van a enviar (son DOS requests):
-- **QUE**: `POST /service` + `POST /service/{id}/action`
-- **POR QUE**: "Para crear un servicio de tipo X en la aplicacion Y con dimensions Z"
+Show the full bodies to send (TWO requests):
+- **WHAT**: `np_create {entity: "service"}` + `np_create {entity: "service/action"}`
+- **WHY**: "To create a service of type X in application Y with dimensions Z"
 
-Pedir confirmacion explicita.
+Ask for explicit confirmation.
 
-#### Paso 7: Ejecutar (dos requests secuenciales)
+#### Step 7: Execute (two sequential requests)
 
-La creacion de un servicio requiere **dos requests secuenciales**:
+Creating a service needs **two sequential requests**:
 
-**Request 1: Crear el servicio**
+**Request 1: create the service**: `np_create {entity: "service", body: {...}}`
 
-```bash
-action-api.sh exec-api --method POST --data '{
-  "name": "<nombre_del_servicio>",
+```json
+{
+  "name": "<service_name>",
   "specification_id": "<service_specification_id>",
   "entity_nrn": "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>",
   "linkable_to": ["organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>"],
   "dimensions": {},
   "selectors": {"imported": false}
-}' "/service"
+}
 ```
 
-Campos del body:
-- `name` (string, required): Nombre descriptivo del servicio
-- `specification_id` (uuid, required): ID del service specification elegido en paso 3
-- `entity_nrn` (string, required): NRN de la aplicacion dueña (de paso 1)
-- `linkable_to` (array de NRN, required): NRNs desde donde se puede linkear. Por defecto, solo la propia aplicacion
-- `dimensions` (object): Dimensions del servicio. `{}` = "Any" (sin restriccion). Ej: `{"environment": "production"}`
-- `selectors.imported` (boolean): `false` = servicio owned por la app
+Body fields:
+- `name` (string, required): descriptive service name
+- `specification_id` (uuid, required): id of the service specification chosen in step 3
+- `entity_nrn` (string, required): NRN of the owner application (from step 1)
+- `linkable_to` (array of NRN, required): NRNs it can be linked from. By default, only the application itself
+- `dimensions` (object): service dimensions. `{}` = "Any" (no restriction). E.g. `{"environment": "production"}`
+- `selectors.imported` (boolean): `false` = service owned by the app
 
-**NOTA**: El frontend tambien envia `"entity": "service"` pero no es necesario. No enviar `status` — el backend lo setea automaticamente a `pending`.
+**NOTE**: the frontend also sends `"entity": "service"` but it is not needed. Don't send `status`: the backend sets it to `pending` automatically.
 
-**Request 2: Crear la action de provisionamiento**
+**Request 2: create the provisioning action**
 
-Del response del request 1, extraer el `id` del servicio creado. Luego:
+From request 1's response take the created service's `id`. Then: `np_create {entity: "service/action", params: {serviceId: "<service_id>"}, body: {...}}`
 
-```bash
-action-api.sh exec-api --method POST --data '{
-  "name": "create-<slug_del_servicio>",
+```json
+{
+  "name": "create-<service_slug>",
   "specification_id": "<create_action_spec_id>",
-  "parameters": { <campos_del_schema_de_la_create_action_spec> }
-}' "/service/<service_id>/action"
+  "parameters": { <fields of the CREATE action spec schema> }
+}
 ```
 
-Campos del body:
-- `name` (string, required): `"create-<slug>"` donde slug es el nombre del servicio en kebab-case
-- `specification_id` (uuid, required): ID de la action specification de tipo `create` (obtenido en paso 4)
-- `parameters` (object, required): Valores de los campos de `parameters.schema` de la CREATE action spec
+Body fields:
+- `name` (string, required): `"create-<slug>"` where slug is the service name in kebab-case
+- `specification_id` (uuid, required): id of the `create` action specification (from step 4)
+- `parameters` (object, required): values of the CREATE action spec's `parameters.schema` fields
 
-Ejemplo completo para SQS Queue:
+Full example for SQS Queue:
 
-```bash
-# Request 1: Crear servicio
-action-api.sh exec-api --method POST --data '{
+Request 1, `np_create {entity: "service"}`:
+```json
+{
   "name": "my-events-queue",
   "specification_id": "00000011-0000-4000-8000-000000000000",
   "entity_nrn": "organization=1:account=2:namespace=3:application=4",
   "linkable_to": ["organization=1:account=2:namespace=3:application=4"],
   "dimensions": {},
   "selectors": {"imported": false}
-}' "/service"
+}
+```
 
-# Request 2: Crear action (usando el service_id del response anterior)
-action-api.sh exec-api --method POST --data '{
+Request 2, `np_create {entity: "service/action", params: {serviceId: "<service_id from request 1>"}}`:
+```json
+{
   "name": "create-my-events-queue",
   "specification_id": "00000004-0000-4000-8000-000000000000",
   "parameters": {"fifo": false, "dead_letter": true}
-}' "/service/<service_id>/action"
+}
 ```
 
-**IMPORTANTE**: Sin el request 2, el servicio queda en `pending` indefinidamente.
-El agent externo monitorea las actions en status `pending`/`in_progress` y las procesa.
+**IMPORTANT**: without request 2, the service stays `pending` indefinitely. The external agent watches actions in `pending`/`in_progress` and processes them.
 
-#### Paso 8: Verificar resultado post-creacion
+#### Step 8: Verify after creation
 
-```bash
-# Verificar que el servicio se creo correctamente
-np-api fetch-api "/service/<service_id>"
-```
+`np_read {entity: "service", id: "<service_id>"}`
 
-El servicio pasa por estos estados: `pending` → `creating` → `active`
+The service goes through these states: `pending` → `creating` → `active`
 
-Si el status no es `active` despues de unos minutos:
+If the status is not `active` after a few minutes, review the service's actions to diagnose: `np_list {entity: "service/action", params: {serviceId: "<service_id>"}}`
 
-```bash
-# Revisar las actions del service para diagnosticar
-np-api fetch-api "/service/<service_id>/action"
-```
+If the action is `failed`, check the `results` field for the error message.
 
-Si la action esta en `failed`, revisar el campo `results` para el mensaje de error.
+### Known service specifications (reference)
 
-### Service specifications conocidas (referencia)
-
-| Nombre | ID | Categoria | Sub-categoria | Provider |
-|--------|----|-----------| --------------|----------|
+| Name | ID | Category | Sub-category | Provider |
+|------|----|----------|--------------|----------|
 | SQS Queue | `00000011-0000-4000-8000-000000000000` | Messaging Services | Message Queue | AWS |
 | SQS Agent | `00000003-0000-4000-8000-000000000000` | Messaging Services | Message Queue | AWS |
 | Pubsub | `00000029-0000-4000-8000-000000000000` | Messaging Services | Message Queue | GCP |
@@ -264,151 +238,128 @@ Si la action esta en `failed`, revisar el campo `results` para el mensaje de err
 | Serverless Valkey | `00000010-0000-4000-8000-000000000000` | Database | In-memory Cache | AWS |
 | DynamoDB | `00000014-0000-4000-8000-000000000000` | Database | NoSQL Database | AWS |
 
-**IMPORTANTE**: Los IDs pueden variar entre organizaciones. Siempre consultar `/service_specification` para obtener los IDs correctos.
+**IMPORTANT**: ids can vary between organizations. Always read `service_specification` to get the right ids.
 
-### Notas
+### Notes
 
-- El servicio se crea en status `pending` y pasa a `creating` → `active` cuando el agent lo provisiona
-- El `entity_nrn` del servicio determina a que aplicacion pertenece (owned)
-- Despues de crear el servicio, normalmente se necesita **linkearlo** a la aplicacion (ver `service-links.md`)
-- El campo `"entity": "service"` que envia el frontend en el POST /service NO es requerido por la API
-- Los atributos con `"export": true` en el `attributes.schema` del service specification se convierten en parametros al linkear (ver `service-links.md` seccion "Parametros inyectados automaticamente")
+- The service is created `pending` and goes to `creating` → `active` when the agent provisions it
+- The service's `entity_nrn` decides which application it belongs to (owned)
+- After creating the service, you normally need to **link** it to the application (see `service-links.md`)
+- The `"entity": "service"` field the frontend sends in the service create is NOT required by the API
+- Attributes with `"export": true` in the service specification's `attributes.schema` become parameters on linking (see `service-links.md`, section "Automatically injected parameters")
 
 ---
 
-## @action DELETE /service (via action)
+## @action Delete a service
 
-Elimina un servicio existente y destruye sus recursos provisionados.
+Deletes an existing service and destroys its provisioned resources.
 
-### Flujo obligatorio de eliminacion
+### Mandatory deletion flow
 
-**IMPORTANTE**: `DELETE /service/{id}` directo devuelve 403 (Forbidden). La eliminacion se hace
-creando una **delete action** que el agent procesa para destruir los recursos.
+**IMPORTANT**: a direct `np_delete {entity: "service", id}` returns 403 (Forbidden). Deletion is done by creating a **delete action** the agent processes to destroy the resources.
 
-> **EXCEPCION**: Servicios en estado `failed` SI se pueden eliminar con `DELETE /service/{id}` directo
-> (devuelve 200). No requieren action porque no hay recursos provisionados que destruir.
+> **EXCEPTION**: services in `failed` state CAN be deleted with a direct `np_delete {entity: "service", id}` (returns 200). They need no action because no provisioned resources exist to destroy.
 
-> **IMPORTANTE**: Antes de eliminar un servicio, verificar que **no tenga links activos**.
-> Eliminar primero los links (ver `service-links.md`) y luego el servicio.
+> **IMPORTANT**: before deleting a service, check it has **no active links**. Delete the links first (see `service-links.md`) and then the service.
 
-#### Shortcut: Servicios en estado `failed`
+#### Shortcut: services in `failed` state
 
-Si el servicio esta en estado `failed`, se puede eliminar directamente sin crear una delete action:
+If the service is `failed`, it can be deleted directly without a delete action: `np_delete {entity: "service", id: "<service_id>"}`
 
-```bash
-action-api.sh exec-api --method DELETE --data '{}' "/service/<service_id>"
-```
+No need to read action specifications or create actions. The direct DELETE returns 200. For services in any other state (`active`, `creating`, etc.), follow the full flow below.
 
-No requiere obtener action specifications ni crear actions. El DELETE directo retorna 200.
-Para servicios en cualquier otro estado (`active`, `creating`, etc.), seguir el flujo completo a continuacion.
+#### Step 1: Service and its delete action specification
 
-#### Paso 1: Obtener el servicio y su delete action specification
+- Service detail: `np_read {entity: "service", id: "<service_id>"}`
+- Action specifications (look for `type: "delete"`): `np_list {entity: "service_specification/action_specification", params: {serviceSpecificationId: "<spec_id>"}}`
 
-```bash
-# Detalle del servicio
-np-api fetch-api "/service/<service_id>"
+From the action specifications keep the `type: "delete"` one and take its `id` and `parameters.schema`.
 
-# Action specifications (buscar la de type: "delete")
-np-api fetch-api "/service_specification/<spec_id>/action_specification"
-```
+#### Step 2: Confirm with the user
 
-De las action specifications, filtrar la de `type: "delete"` y obtener su `id` y `parameters.schema`.
+Show:
+- **WHAT**: `np_create {entity: "service/action", params: {serviceId}}` with the delete action body
+- **WHY**: "To delete service X and destroy its resources"
 
-#### Paso 2: Confirmar con el usuario
+#### Step 3: Execute
 
-Mostrar:
-- **QUE**: `POST /service/{id}/action` con body de delete action
-- **POR QUE**: "Para eliminar el servicio X y destruir sus recursos"
+`np_create {entity: "service/action", params: {serviceId: "<service_id>"}, body: {...}}`:
 
-#### Paso 3: Ejecutar
-
-```bash
-action-api.sh exec-api --method POST --data '{
-  "name": "delete-<slug-del-servicio>",
+```json
+{
+  "name": "delete-<service-slug>",
   "specification_id": "<delete_action_spec_id>",
-  "parameters": { <campos_del_schema_de_la_delete_action_spec> }
-}' "/service/<service_id>/action"
+  "parameters": { <fields of the delete action spec schema> }
+}
 ```
 
-#### Paso 4: Verificar
+#### Step 4: Verify
 
-```bash
-np-api fetch-api "/service/<service_id>"
-```
+`np_read {entity: "service", id: "<service_id>"}`
 
-El servicio pasa por: `active` → `deleting` → (eliminado, la API devuelve error o objeto sin datos).
+The service goes `active` → `deleting` → (deleted: the API returns an error or an object with no data).
 
-### Notas
+### Notes
 
-- El agent destruye los recursos (infra, pods, etc.) y luego marca el servicio como eliminado
-- Los `parameters` del delete action se obtienen del `parameters.schema` de la delete action spec (pueden ser los mismos que los de create)
-- Si la delete action falla, revisar con `/service/{id}/action/{action_id}?include_messages=true`
+- The agent destroys the resources (infra, pods, etc.) and then marks the service as deleted
+- The delete action's `parameters` come from the delete action spec's `parameters.schema` (they can be the same as create's)
+- If the delete action fails, read it with messages: `np_list {entity: "service/action", params: {serviceId}, filters: {id: "<action_id>", include_messages: true}}`
 
 ---
 
-## @action PATCH /service_specification/{id}
+## @action Change a service specification
 
-Modifica una service specification existente. Permite cambiar `visible_to` para controlar qué organizaciones/accounts pueden ver la spec.
+Changes an existing service specification. Allows changing `visible_to` to control which organizations/accounts can see the spec.
 
-### Caso de uso principal: ocultar/mostrar service specifications
+### Main use case: hide/show service specifications
 
-Para ocultar una spec (que no aparezca en "New Service" de la UI):
+To hide a spec (so it doesn't show in the UI's "New Service"): `np_patch {entity: "service_specification", id: "<spec_id>", body: {"visible_to": []}}`
 
-```bash
-action-api.sh exec-api --method PATCH --data '{"visible_to": []}' "/service_specification/<spec_id>"
-```
+To restore visibility: `np_patch {entity: "service_specification", id: "<spec_id>", body: {"visible_to": ["organization=<org_id>:account=<acc_id>"]}}`
 
-Para restaurar la visibilidad:
+### Response
 
-```bash
-action-api.sh exec-api --method PATCH --data '{"visible_to": ["organization=<org_id>:account=<acc_id>"]}' "/service_specification/<spec_id>"
-```
+Returns the full service specification object with the updated fields.
 
-### Respuesta
+### Notes
 
-Devuelve el objeto completo de la service specification con los campos actualizados.
-
-### Notas
-
-- **Solo funciona para specs de tu organización**. Specs compartidas con otras organizaciones (ej: `visible_to: ["organization=1", "organization=2"]`) devuelven **403 Forbidden** si intentas modificarlas desde una org que no es la propietaria.
-- Requiere permisos elevados en la API key (grants de service_specification:write o similar).
-- `PUT /service_specification/{id}` **no existe** (devuelve 404). Solo PATCH.
-- Cambiar `visible_to: []` oculta la spec de la UI de "New Service" pero no afecta servicios ya creados con esa spec.
+- **Only works for specs of your organization**. Specs shared with other organizations (e.g. `visible_to: ["organization=1", "organization=2"]`) return **403 Forbidden** if you try to change them from an org that is not the owner.
+- Needs elevated permissions on the API key (service_specification:write grants or similar).
+- `np_update` on a service specification **does not exist** (returns 404): use `np_patch`.
+- Setting `visible_to: []` hides the spec from the UI's "New Service" but doesn't affect services already created with that spec.
 
 ---
 
-## @action PATCH /template/{id}
+## @action Change a template
 
-Modifica un template de aplicación. Permite renombrar templates y cambiar otros campos.
+Changes an application template. Allows renaming templates and changing other fields.
 
-### Ejemplo: renombrar un template
+### Example: rename a template
 
-```bash
-action-api.sh exec-api --method PATCH --data '{"name": "Acme - Frontend Starter Kit"}' "/template/<template_id>"
-```
+`np_patch {entity: "template", id: "<template_id>", body: {"name": "Acme - Frontend Starter Kit"}}`
 
-### Respuesta
+### Response
 
-Devuelve el objeto completo del template con los campos actualizados.
+Returns the full template object with the updated fields.
 
-### Notas
+### Notes
 
-- Requiere permisos elevados en la API key.
-- `PUT /template/{id}` **no existe** (devuelve 404). Solo PATCH.
-- Para encontrar el template_id, usar `np-api fetch-api "/template?limit=200&target_nrn=<nrn_encoded>&global_templates=true"` y buscar por nombre o repository URL.
+- Needs elevated permissions on the API key.
+- `np_update` on a template **does not exist** (returns 404): use `np_patch`.
+- To find the template_id: `np_list {entity: "template", filters: {limit: 200, target_nrn: "<nrn>", global_templates: true}}` and search by name or repository URL.
 
 ---
 
-### Historial de acciones sobre un servicio (np-lake)
+### History of actions on a service (lake)
 
-Ver acciones ejecutadas sobre un servicio (provisioning, updates, custom actions):
+Actions run on a service (provisioning, updates, custom actions):
 
 ```sql
 SELECT id, name, slug, status, created_at
 FROM services_actions FINAL
 WHERE _deleted = 0 AND deleted_at IS NULL
-AND service_id = '{service_uuid}'
+AND service_id = {service_uuid:String}
 ORDER BY created_at DESC LIMIT 10
 ```
 
-`audit_events` no tiene `_deleted` ni necesita `FINAL` (tabla append-only).
+`audit_events` has no `_deleted` and needs no `FINAL` (append-only table).

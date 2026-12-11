@@ -28,22 +28,25 @@ subsystem cost three times more for the same result).
 
 ## The three common cases
 
-```bash
-# a new tool with `resolves` (a documentation site): map the app to its pages
-/np-workflow run wf_C4c0OxHp6yth \
-  --input application_id=<id> --input write=false \
-  --input focus_kind=tool --input focus_refs=docs_search,docs_page \
-  --input intent="Map this application to its pages in the documentation site using docs_search and docs_page. Produce the documentation facet and doc-drift findings where the documentation contradicts the code. Do not re-derive the book; only add or refresh the documentation section."
+Each is one launch (a write; confirm with the user first):
+`np_create {entity: "workflows/definitions/execute", params: {id: "wf_C4c0OxHp6yth"}, body: {alias: "live", inputs: {…}}}`,
+then poll the execution as in "Running a workflow" in `SKILL.md`. The `inputs` of each case:
 
-# a new lore key: re-judge the claims it touches, look for evidence, record violations as findings
-/np-workflow run wf_C4c0OxHp6yth --input application_id=<id> --input write=true \
-  --input focus_kind=lore --input focus_refs=payments-idempotency \
-  --input intent="The org adopted the norm payments-idempotency; check whether this application follows it and record violations as findings."
+```json
+// a new tool with `resolves` (a documentation site): map the app to its pages
+{ "application_id": "<id>", "write": "false",
+  "focus_kind": "tool", "focus_refs": "docs_search,docs_page",
+  "intent": "Map this application to its pages in the documentation site using docs_search and docs_page. Produce the documentation facet and doc-drift findings where the documentation contradicts the code. Do not re-derive the book; only add or refresh the documentation section." }
 
-# a new facet in the contract: produce it, nothing else
-/np-workflow run wf_C4c0OxHp6yth --input application_id=<id> --input write=true \
-  --input focus_kind=facet --input focus_refs=slo-targets --input depth=standard \
-  --input intent="Produce the facet slo-targets declared in the contract from the code and the runbooks."
+// a new lore key: re-judge the claims it touches, look for evidence, record violations as findings
+{ "application_id": "<id>", "write": "true",
+  "focus_kind": "lore", "focus_refs": "payments-idempotency",
+  "intent": "The org adopted the norm payments-idempotency; check whether this application follows it and record violations as findings." }
+
+// a new facet in the contract: produce it, nothing else
+{ "application_id": "<id>", "write": "true",
+  "focus_kind": "facet", "focus_refs": "slo-targets", "depth": "standard",
+  "intent": "Produce the facet slo-targets declared in the contract from the code and the runbooks." }
 ```
 
 Always send the remaining inputs too (`depth`, `np_api_key`, `tools_json`, `contract_json`,
@@ -54,14 +57,14 @@ Always send the remaining inputs too (`depth`, `np_api_key`, `tools_json`, `cont
 Same `intent`, `focus_kind`, `focus_refs`, `depth`, `write`, plus `applications` (comma list of
 application ids; empty = every app with a book) and `max_parallelism` (3). It fans out
 `catalog-ia-focus` and aggregates per-app summaries (facets, findings, patched sections,
-failures).
+failures). To pick the apps, `np_kb_read {op: "list", namespace: "<name>", kind: "app"}` gives the components with their platform application ids.
 
 ## What it writes with `write=true`
 
 Facets merged by key; new edges and findings (category from the contract); the patched book
 sections; `recent-changes` appended ("Re-analysis (focus) of <slug>"). A section whose heading
 equals an existing one **replaces** it; any other heading is **appended**; a `human:curated` book
-is never patched (the sink files a suggestion carrying the patch, → Ver `/np-kb-curate`). The
+is never patched (the sink files a suggestion carrying the patch, see `np_skill_read {name: "np-kb-curate"}`). The
 writer takes the **facet entries as a source**: a documentation focus produces no facts, only
 entries, and that is enough for a section.
 

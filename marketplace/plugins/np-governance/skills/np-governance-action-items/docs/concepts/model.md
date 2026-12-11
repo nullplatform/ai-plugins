@@ -149,7 +149,7 @@ Toda transición de status queda **siempre** registrada en `audit_logs`, pero lo
 
 Por eso, para detectar transiciones de forma confiable usá `audit_logs` (siempre completo), no la timeline de comments. Los agentes también pueden agregar comments manualmente para progreso o contexto.
 
-Al crear un comment vía `POST /:id/comments`, solo `content` es requerido; `author` es opcional (por defecto la identidad del token, y un valor distinto solo se honra para callers con delegation rights).
+Al crear un comment (`np_create {entity: "action_item/comments", id, body: {content}}`), solo `content` es requerido; `author` es opcional (por defecto la identidad del token, y un valor distinto solo se honra para callers con delegation rights).
 
 ---
 
@@ -169,4 +169,4 @@ Al crear un comment vía `POST /:id/comments`, solo `content` es requerido; `aut
 
 `details` puede incluir, según el caso: `from`, `to`, `reason`, `category`, `resolution`, `evidence_url`, `deferred_until`, `review_message`, `comment`. En las entradas generadas por una aprobación (los `*_approved` / `*_denied` / `verification_*`), el `actor` es el **reviewer**.
 
-Solo legible vía `GET /governance/action_item/:id/audit-logs`. No editable.
+Solo lectura, no editable. `needs CLI: leer el audit log de un action item` — todavía no hay tool que lo lea: usá los comments como traza (ver `operations/action-items-crud.md`).

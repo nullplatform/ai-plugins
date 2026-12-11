@@ -1,70 +1,39 @@
 ---
 name: np-lake
 description: Query nullplatform Customer Lake. Use for cross-entity relationship queries, bulk entity state analysis, approval workflow investigation, parameter configuration audit, auth/RBAC audits, service & link inventory, and complex SQL queries across 64 tables in 8 domains (Approvals, Audit, Auth, Core Entities, Governance, Parameters, SCM, Services). Use when users need current state of multiple entities, joins across tables, or analytical queries. PREFERRED over individual API calls for data retrieval — a single SQL query replaces multiple API requests.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/*.sh)
+mcp:
+  status: ported
+  ported_from: 13196ba
+  needs_cli: []
+  drop:
+    - scripts/ch_query.sh
+    - scripts/check_ch_auth.sh
+    - scripts/lib/np_auth.sh
 ---
 
 # Nullplatform Data Lake (Customer Lake)
 
+> **How this skill runs.** Every nullplatform call here is a tool of the nullplatform MCP server (`np_list`, `np_read`, `np_lake_query`, …). If you do not have those tools, the server is not connected: stop, tell the user this skill needs the nullplatform MCP server of their organization, and send them to [Connect an AI assistant to nullplatform](https://docs.nullplatform.com/docs/mcp-server), which gives their organization's URL and the steps for their assistant. Continue once the tools are there. A step marked `needs CLI` is one those tools cannot do. If it gives a command and you have a shell, run it; otherwise tell the user what the step says to do and continue with what they send back.
+
 Skill to query the nullplatform data lake hosted on Customer Lake.
 
-**This is the preferred method for fetching data.** A single SQL query can retrieve and join information that would require multiple API calls. Use this skill first; fall back to the REST API only for write operations or when the lake is unavailable.
-
-## Installation
-
-This skill is self-contained and has no dependencies on other skills.
-
-- **As a Claude Code plugin** (recommended): install via the marketplace. The runtime sets `CLAUDE_PLUGIN_ROOT` automatically and the scripts are invoked via `${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/*.sh`.
-- **As a user-level skill**: drop the `np-lake/` directory into `~/.claude/skills/np-lake/`. The scripts resolve their paths relative to their own location, so no env var is required.
-- **Embedded in another project**: copy the `np-lake/` directory anywhere in your project. Invoke the scripts by absolute or relative path.
-
-All three installation modes share the same runtime contract: `scripts/ch_query.sh` and `scripts/check_ch_auth.sh` are the only executables; `scripts/lib/np_auth.sh` is a sourced library (do not execute directly).
+**This is the preferred method for fetching data.** A single SQL query can retrieve and join information that would require multiple API calls. Use `np_lake_query` first; fall back to `np_list` / `np_read` for entities the lake does not hold, or when the lake is unavailable. Writes are never done through the lake (see the REST tools, which go through only if this connection's token allows them).
 
 ## Prerequisites
 
 ### Authentication
 
-Authentication uses the nullplatform user token as `Authorization: Bearer <token>`. The API resolves the organization automatically from the token.
-
-**BEFORE using any other script in this skill, ALWAYS run first:**
-
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/check_ch_auth.sh
-```
-
-If the script fails (exit code 1), **DO NOT stop**. Use `AskUserQuestion` to offer the user to configure authentication:
-
-| Option | Label | Description |
-|--------|-------|-------------|
-| 1 | np login | Log in via browser SSO with the np CLI; the skill picks up the session automatically |
-| 2 | I have the token | I can provide my nullplatform token |
-| 3 | Skip Data Lake | Continue without data lake |
-
-**Based on the response:**
-
-- **Option 1 (np login)**: Have the user run `np login --np-url https://<their-org>.app.nullplatform.io` (requires an up-to-date np CLI; `np upgrade` if the command is missing). Re-run `check_ch_auth.sh` to confirm — the library resolves the session via `np token get`, no env var needed.
-- **Option 2 (token)**: Ask whether they have an API key or a personal token. Configure `export NP_API_KEY="<key>"` (preferred) or `export NP_TOKEN="<token>"`. Re-run `check_ch_auth.sh` to confirm.
-- **Option 3 (skip)**: Inform the user that the data lake will not be available and continue using the REST API as fallback.
-
-Token lookup priority (handled internally by `scripts/lib/np_auth.sh`):
-
-1. `NP_API_KEY` environment variable (recommended for CI/agents — exchanged for a JWT and cached in `~/.claude/`)
-2. `NP_TOKEN` environment variable (personal JWT, ~24h expiry)
-3. `np login` session via `np token get` (stored refresh token; only when neither env var is set, so env/.env always win)
-
-**Token cache troubleshooting**: if the cached JWT gets corrupted or you rotate the API key, remove the cache files: `rm ~/.claude/.np-token-*.cache`. The next query re-exchanges the API key and repopulates the cache.
-
-**Getting credentials**: `NP_API_KEY` → Nullplatform UI → Platform Settings → API Keys → create a key scoped to the organization. `NP_TOKEN` → Nullplatform UI → Profile → Copy personal access token. Or simply `np login` — no credential copying needed.
+The server holds the session and resolves the organization from it; there is no token, key or login to handle here. If `np_lake_query` fails with an authentication error, call `np_auth_status` (session, bound organization, how the credential was resolved). If there is no usable session, tell the user the server has to be configured with credentials; then continue without the lake and use `np_list` / `np_read`.
 
 ## Organization Filter (Server-Side)
 
-**The organization filter is automatic.** The API resolves the organization from the Bearer token and filters results server-side.
+**The organization filter is automatic.** The API resolves the organization from the session and filters results server-side.
 
 **You don't need to add `WHERE organization_id = ...`** in your queries. The server handles it.
 
 ## Handling Permissions and Empty Results
 
-The user's token determines what data they can access. Handle these scenarios:
+The session's permissions determine what data it can access. Handle these scenarios:
 
 ### Empty results (no rows returned)
 
@@ -77,19 +46,21 @@ This is **normal** and can mean:
 
 > "I didn't find any [entities] matching that criteria. This could mean they don't exist yet, or your account may not have visibility into those resources."
 
-### HTTP 401/403 errors
+### 401/403 errors
 
-The user's token is invalid or lacks permissions for the lake:
+The session is invalid or lacks permissions for the lake:
 
 > "I can't access the data lake with your current credentials. You can check this directly from the nullplatform dashboard."
 
-**DO NOT retry more than once.** Fall back to the REST API if available.
+**DO NOT retry more than once.** Fall back to `np_list` / `np_read` if available.
 
 ### Partial visibility
 
 The user may see some entities but not others (e.g., they have access to one account but not another). **Never tell the user they are missing data they can't see.** Only present what the query returns.
 
 ## Detailed Documentation
+
+Read with `np_skill_read {name: "np-lake", path: "docs/…"}`.
 
 | Document | Content |
 |----------|---------|
@@ -99,15 +70,15 @@ The user may see some entities but not others (e.g., they have access to one acc
 
 ## Inspecting Table Schemas (DO THIS BEFORE QUERYING UNFAMILIAR COLUMNS)
 
-`ch_query.sh` accepts read-only introspection statements as well as SELECT: `DESCRIBE` (alias `DESC`), `SHOW`, and `EXPLAIN`. Use them before writing a query whose columns you don't know for sure — do NOT guess field names from the table name, since the static schema in this skill can drift from the live lake.
+`np_lake_query` is read-only, and takes introspection statements too (`SHOW`, `DESCRIBE`, `EXPLAIN`); the `system.columns` query below is the machine-readable alternative. Use them before writing a query whose columns you don't know for sure — do NOT guess field names from the table name, since the static schema in this skill can drift from the live lake.
 
-| Goal | Command |
-|------|---------|
-| List all tables in the lake | `ch_query.sh --format tsv "SHOW TABLES FROM customers_lake"` |
-| Inspect columns + types of a table | `ch_query.sh --format pretty "DESCRIBE TABLE customers_lake.core_entities_scope"` |
-| Alternate — machine-readable columns | `ch_query.sh "SELECT name, type FROM system.columns WHERE database='customers_lake' AND table='core_entities_scope'"` |
-| See the CREATE TABLE of a table | `ch_query.sh --format pretty "SHOW CREATE TABLE customers_lake.core_entities_scope"` |
-| Explain a query plan | `ch_query.sh --format pretty "EXPLAIN SELECT count() FROM core_entities_scope"` |
+| Goal | Call |
+|------|------|
+| List all tables in the lake | `np_lake_query {sql: "SHOW TABLES FROM customers_lake"}` |
+| Inspect columns + types of a table | `np_lake_query {sql: "DESCRIBE TABLE customers_lake.core_entities_scope"}` |
+| Alternate — machine-readable columns | `np_lake_query {sql: "SELECT name, type FROM system.columns WHERE database='customers_lake' AND table='core_entities_scope'"}` |
+| See the CREATE TABLE of a table | `np_lake_query {sql: "SHOW CREATE TABLE customers_lake.core_entities_scope"}` |
+| Explain a query plan | `np_lake_query {sql: "EXPLAIN SELECT count() FROM core_entities_scope"}` |
 
 **Rule:** if you're about to filter, project, or JOIN on a column that isn't listed in the Quick Reference below, `DESCRIBE` the table first. This is cheap (one round-trip) and avoids inventing fields that don't exist.
 
@@ -211,33 +182,24 @@ The user may see some entities but not others (e.g., they have access to one acc
 
 Services tables have **both** `_deleted` (sync-level soft delete, use `WHERE _deleted = 0`) and a separate `deleted_at` (nullable DateTime, app-level logical delete). Filter on both if you need a strict "truly live" view.
 
-## Available Scripts
+## Running queries
 
-| Script | Purpose | Example |
-|--------|---------|---------|
-| `./scripts/check_ch_auth.sh` | **Validate auth (RUN FIRST)** | `${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/check_ch_auth.sh` |
-| `./scripts/ch_query.sh` | Execute Customer Lake queries | `${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh "SELECT ..."` |
+`np_lake_query {sql, params?}` is the only way to reach the lake. It replaces the shell script and its `--file`, `--format` and output-file options: pass the SQL text directly, and read the rows from the result (from the result, take the columns you need; there is nothing to save to disk). If the user wants the results in a file, return them in the reply for the user to save.
 
 ### Parameterized Queries
 
-Use `{name:Type}` placeholders in your SQL and pass values with `--param name=value`. The API receives them as `?param_name=value` in the URL, which ClickHouse interpolates server-side (safe from SQL injection).
+Use `{name:Type}` placeholders in your SQL and pass values in `params` as `{name: "value"}` (values are strings). ClickHouse interpolates them server-side (safe from SQL injection). Prefer this over concatenating values into the SQL.
 
-```bash
-# Single parameter
-${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh \
-  --param entity=deployment \
-  "SELECT count() as total FROM audit_events WHERE entity = {entity:String}"
-
-# Multiple parameters
-${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh \
-  --param entity=deployment \
-  --param status=active \
-  "SELECT count() as total FROM audit_events WHERE entity = {entity:String} AND status = {status:String}"
+```
+np_lake_query {
+  sql: "SELECT count() AS total FROM audit_events WHERE date >= now() - INTERVAL 7 DAY AND entity = {entity:String} AND status = {status:UInt16}",
+  params: {entity: "deployment", status: "500"}
+}
 ```
 
 **Supported types**: All ClickHouse types are valid — `String`, `Int64`, `UInt64`, `Float64`, `Date`, `DateTime`, `DateTime64(3)`, `Array(String)`, `Nullable(Int32)`, `LowCardinality(String)`, etc.
 
-**Validation**: The script detects all `{name:Type}` placeholders in the query and fails with a clear error if any `--param` flag is missing. If a query has no placeholders, `--param` flags are not required.
+**Validation**: every `{name:Type}` placeholder needs an entry in `params`. If a query has no placeholders, `params` is not needed.
 
 ## Database & Schema Overview
 
@@ -270,7 +232,7 @@ ${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh \
 
 ### User Filtering (My Resources)
 
-The user's ID is embedded in the JWT token's `cognito:groups` claim: `@nullplatform/user=XXXXX`. Extract this ID to filter `created_by` or `updated_by` columns:
+To filter `created_by` or `updated_by` to the current user you need their user id. The shell version read it from the token's `cognito:groups` claim (`@nullplatform/user=XXXXX`); the agent cannot see the token. Ask the user for their id, or look them up by email in `auth_user` (`SELECT id FROM auth_user FINAL WHERE _deleted = 0 AND email = {email:String}`), then:
 
 ```sql
 -- My deployments
@@ -318,15 +280,15 @@ ORDER BY date DESC LIMIT 100
 
 ## Data Lake Boundaries (What's NOT in the Lake)
 
-The data lake contains entity **state** but NOT all **configuration details**. For the following data, you must fall back to the REST API:
+The data lake contains entity **state** but NOT all **configuration details**. For the following data, fall back to the REST tools:
 
-| Data | Lake has | API required |
-|------|----------|-------------|
+| Data | Lake has | Tool call required |
+|------|----------|--------------------|
 | Cloud provider type | `core_entities_scope.provider` (e.g., `AWS:WEB_POOL:EKS`) | Full provider config |
-| Region | NO | `GET /provider?nrn=organization={org_id}&show_descendants=true` -> `GET /runtime_configuration/{data_source.key}` -> `values.{cloud}.region` |
-| Provider credentials/config | NO | `GET /runtime_configuration/{id}` -> nested values |
-| Cluster details (ID, namespace) | NO | `GET /runtime_configuration/{id}` -> `values.k8s.*` |
-| Networking config (VPC, subnets) | NO | `GET /runtime_configuration/{id}` -> `values.aws.*` |
+| Region | NO | `np_list {entity: "provider", filters: {nrn: "organization={org_id}", show_descendants: true}}` -> `np_read {entity: "runtime_configuration", id: <data_source.key>}` -> take `values.{cloud}.region` |
+| Provider credentials/config | NO | `np_read {entity: "runtime_configuration", id}` -> nested values |
+| Cluster details (ID, namespace) | NO | `np_read {entity: "runtime_configuration", id}` -> `values.k8s.*` |
+| Networking config (VPC, subnets) | NO | `np_read {entity: "runtime_configuration", id}` -> `values.aws.*` |
 
 ### Cloud/Region Workflow
 
@@ -341,8 +303,9 @@ When a user asks "what cloud/region are my scopes in":
    ORDER BY cnt DESC
    LIMIT 20
    ```
-2. **API**: Get provider details -> `GET /provider?nrn=organization={org_id}&show_descendants=true`
-3. **API**: Get actual config -> `GET /runtime_configuration/{data_source.key}` -> look for `values.aws.region`, `values.google.location`, etc.
+   via `np_lake_query {sql: …}`.
+2. **API**: Get provider details -> `np_list {entity: "provider", filters: {nrn: "organization={org_id}", show_descendants: true}}`
+3. **API**: Get actual config -> `np_read {entity: "runtime_configuration", id: <data_source.key>}` -> look for `values.aws.region`, `values.google.location`, etc.
 
 ### Provider Hierarchy
 
@@ -362,10 +325,10 @@ Each provider has:
 
 ## Error Handling: Fail Fast
 
-1. Run `check_ch_auth.sh` first. If it fails, offer auth options (see Prerequisites)
-2. If a query fails, try **ONE more time** maximum
+1. If `np_lake_query` fails with an authentication error, call `np_auth_status` and report what it says
+2. If a query fails, try **ONE more time** maximum (fix the SQL if the error names a rejected construct; see docs/SQL_GUIDE.md § Forbidden SQL Syntax)
 3. If it fails again, tell the user and suggest the nullplatform dashboard
-4. **NEVER** write custom scripts, use wget/curl directly, or explore skill directories as workarounds
+4. **NEVER** look for workarounds outside the tools listed here
 
 **Failure template:**
 > "I'm having technical difficulties accessing the data lake right now. You can check this directly from the nullplatform dashboard: [give specific UI path]. If the issue persists, please try again later."

@@ -1,15 +1,31 @@
 ---
 name: np-agent-local-setup
 description: This skill should be used when the user asks to "run agent locally", "setup local agent", "install np-agent", "test service locally", "start local agent", "configure local testing environment", or needs to set up a nullplatform controlplane agent on their machine for local development and testing of services or scopes.
+mcp:
+  status: partial
+  ported_from: 13196ba
+  needs_cli:
+    - "install and run np-agent (which, curl installer, daemon process)"
+    - "read local environment (NP_API_KEY, AWS_* variables)"
+    - "create the ~/.np symlink and the scripts/start-agent.sh file in the repo, chmod, ls"
+    - "check that port 8181 is free (lsof)"
+    - "read /tmp/np-agent.log (tail)"
+    - "read the git remote to derive org/repo"
+    - "stop the agent (kill / Ctrl+C)"
+  drop: []
 ---
 
 # np-agent-local-setup
 
+> **How this skill runs.** Every nullplatform call here is a tool of the nullplatform MCP server (`np_list`, `np_read`, `np_lake_query`, …). If you do not have those tools, the server is not connected: stop, tell the user this skill needs the nullplatform MCP server of their organization, and send them to [Connect an AI assistant to nullplatform](https://docs.nullplatform.com/docs/mcp-server), which gives their organization's URL and the steps for their assistant. Continue once the tools are there. A step marked `needs CLI` is one those tools cannot do. If it gives a command and you have a shell, run it; otherwise tell the user what the step says to do and continue with what they send back.
+
 Setup and execution of the nullplatform agent in local mode for iterative development and testing of services and scopes.
+
+**This MCP session has no shell.** The agent runs on the user's machine, so every local step below is something the user runs; you give them the exact commands and file contents, and use the platform tools to verify from the outside. Steps that need the user's machine are marked `needs CLI:`.
 
 ## Objective
 
-The result of this skill is **an agent running locally and verified** — connected to the platform, responding to pings, and ready to receive notifications from services/scopes.
+The result of this skill is **an agent running locally and verified**: connected to the platform, responding to pings, and ready to receive notifications from services/scopes.
 
 ## When to Use
 
@@ -17,7 +33,7 @@ The result of this skill is **an agent running locally and verified** — connec
 - When an iterative testing environment is needed (edit script -> trigger -> see logs -> fix -> retry)
 - As a prerequisite for `/np-service-craft test`, `/np-scope-craft`, or any flow that needs local agent execution
 
-## Two execution models — know which one you are testing
+## Two execution models: know which one you are testing
 
 The agent can reach a service's code two ways, and this skill's workflow serves the first:
 
@@ -26,11 +42,11 @@ The agent can reach a service's code two ways, and this skill's workflow serves 
 | How code arrives | agent clones git repos into a basepath | agent starts a worker pod from the package's OCI image |
 | Configured by | `-command-executor-git-command-repos` / `agent_repo` | `worker_orchestrated_packages` + `worker.allowedRegistries` |
 | Code location | `~/.np/<org>/<repo>/services/<svc>/` | a fixed path inside the image |
-| Local testing | **the flow below** — symlink the repo into `~/.np/` | build and run the image |
+| Local testing | **the flow below**: symlink the repo into `~/.np/` | build and run the image (needs CLI: docker/image build) |
 
 The `~/.np/` symlink workflow below applies to **legacy services and scopes**, which still
 work and are still the fastest local iteration loop: edit a script, trigger, read logs, fix,
-retry — with no image rebuild in between.
+retry, with no image rebuild in between.
 
 For a service already published as a package, that loop does not apply: the worker runs what
 is baked into the image, so an edit on disk changes nothing until you rebuild. Iterate on the
@@ -39,31 +55,33 @@ scripts locally with this flow first, then package once the behaviour is right.
 > **Gap worth naming**: the `worker.backend` value (`kubernetes` by default) passes straight
 > through to the nullplatform-agent chart, and the tofu module does not enumerate which
 > backends exist. Whether a host-local worker backend is available is a chart question this
-> skill cannot answer from the module source — confirm with the agent team rather than
+> skill cannot answer from the module source: confirm with the agent team rather than
 > assuming one exists.
 
-→ Package model: `@${CLAUDE_PLUGIN_ROOT}/skills/np-service-creator/docs/packaged-service.md`
+Package model: `np_skill_read {name: "np-service-creator", path: "docs/packaged-service.md"}`
 
 ## Critical Rules
 
-1. **NEVER run the agent in Docker for local testing** — run it directly on the host
-2. **The agent MUST be running BEFORE creating entities** (scopes, services, deployments) — if it's not running, notifications don't arrive
-3. **NEVER log the API Key in plain text** — use `$NP_API_KEY` in logs and documentation
-4. **Confirm with the user before starting the agent** — show the complete command
+1. **NEVER run the agent in Docker for local testing**: run it directly on the host
+2. **The agent MUST be running BEFORE creating entities** (scopes, services, deployments): if it's not running, notifications don't arrive
+3. **NEVER log the API Key in plain text**: use `$NP_API_KEY` in logs and documentation
+4. **Confirm with the user before starting the agent**: show the complete command
 
 ## Operational Workflow
 
-Claude MUST execute each step, not just document them. The workflow ends when the agent is running and verified.
+Walk the user through each step. The workflow ends when the agent is running and verified.
+
+Start with `np_auth_status` to confirm which organization this session is bound to; the agent's API key must belong to that same organization.
 
 ### Step 0: Verify installation
 
-Run:
+needs CLI: run on the user's machine. Ask the user to run:
 
 ```bash
 which np-agent && np-agent version
 ```
 
-If not installed, ask for confirmation and install with:
+If not installed, ask for confirmation and have them install with:
 
 ```bash
 curl https://cli.nullplatform.com/agent/install.sh | bash
@@ -73,22 +91,20 @@ It installs to `~/.local/bin/np-agent`. Verify that `~/.local/bin` is in the PAT
 
 ### Step 1: API Key
 
-Check if it's already set:
-
-```bash
-echo "NP_API_KEY: ${NP_API_KEY:-(not set)}"
-```
+needs CLI: checking the user's environment. Ask the user whether `NP_API_KEY` is already exported in their terminal (`echo "NP_API_KEY: ${NP_API_KEY:-(not set)}"`, without pasting the value).
 
 If not set, ask the user to:
 
 1. **Create the API Key in the UI**: Go to nullplatform UI → Settings → API Keys → Create
-2. **Paste it in the chat** or export it in their terminal
+2. **Export it in their terminal** (preferably rather than pasting it in the chat)
 
 The key format is `base64.base64` (two segments separated by a dot).
 
+To see which keys exist, `np_list {entity: "api_key"}` (the secret is not returned). Creating one through `np_create {entity: "api_key", body}` goes through only if this connection's token allows it and would put the secret in this conversation: confirm with the user first, and prefer the UI.
+
 ### Step 2: Prepare the repo in ~/.np/
 
-The agent looks for scripts in `~/.np/` (default basepath). Derive org and repo from the git remote with `${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/np-context.sh remote-url` (prints `https://<host>/<org>/<repo>`; falls back to the directory name or asking the user when there is no remote). Create the symlink:
+The agent looks for scripts in `~/.np/` (default basepath). needs CLI: git remote and filesystem. Ask the user for the org and repo (from `git remote get-url origin`, which is `https://<host>/<org>/<repo>`; fall back to the directory name) and have them run, from the repo root:
 
 ```bash
 mkdir -p ~/.np/<org>
@@ -103,22 +119,18 @@ ls -la ~/.np/<org>/<repo-name>/
 
 **Alternatives** (ask if symlink doesn't apply):
 
-- `-command-executor-command-folders /path/to/parent/folder` — adds search paths without symlinks
-- `-command-executor-git-command-repos "https://TOKEN@github.com/org/repo.git#main"` — automatic clone (for CI, not dev)
+- `-command-executor-command-folders /path/to/parent/folder`: adds search paths without symlinks
+- `-command-executor-git-command-repos "https://TOKEN@github.com/org/repo.git#main"`: automatic clone (for CI, not dev)
 
 ### Step 3: Verify port 8181 is free
 
 Port 8080 is commonly used by web servers, dev tools, and application frameworks (Spring Boot, Tomcat, webpack-dev-server). The agent defaults to 8080, but we use **8181** to avoid conflicts.
 
-```bash
-lsof -i :8181
-```
-
-If the port is occupied, inform the user and ask them to free it before continuing.
+needs CLI: the user runs `lsof -i :8181`. If the port is occupied, ask them to free it before continuing.
 
 ### Step 4: Create startup script
 
-Check if `scripts/start-agent.sh` already exists in the repo. If it exists, don't recreate it (it may have user customizations). If it doesn't exist, create it with execute permissions. The script should:
+needs CLI: writing a file in the repo. Return the content below for the user to save as `scripts/start-agent.sh`. If the file already exists, don't overwrite it (it may have user customizations). The script should:
 
 - Validate that `NP_API_KEY` is set (exit 1 if not)
 - Start np-agent with the correct flags
@@ -147,7 +159,7 @@ np-agent \
   2>&1 | tee /tmp/np-agent.log
 ```
 
-Make it executable: `chmod +x scripts/start-agent.sh`
+The user makes it executable: `chmod +x scripts/start-agent.sh`
 
 For scopes, add these additional flags to the script:
 
@@ -158,7 +170,7 @@ For scopes, add these additional flags to the script:
 
 ### Step 5: Tell the user to start the agent
 
-The agent is a daemon process that runs in a loop (WebSocket + heartbeat). **It CANNOT be run in background from Claude** because the task shell terminates and kills the process.
+The agent is a daemon process that runs in a loop (WebSocket + heartbeat). It runs on the user's machine, never from this session.
 
 Tell the user to open **another terminal** and run:
 
@@ -173,13 +185,9 @@ Wait for the user to confirm it started before continuing.
 
 ### Step 6: Verify connection
 
-Read the logs and verify the agent is connected:
+Two checks:
 
-```bash
-tail -20 /tmp/np-agent.log
-```
-
-Should show:
+1. Ask the user to paste the last lines of the log (`tail -20 /tmp/np-agent.log`, needs CLI). It should show:
 
 ```
 INFO  Agent registered 200 OK
@@ -187,6 +195,8 @@ INFO  Agent id: <uuid>
 INFO  Successfully connected to command executor
 DEBUG Command <id> [ping] executed with response: map[pong:true status:ok ...]
 ```
+
+2. From the platform side, `np_list {entity: "controlplane/agent", filters: {status: "active"}}` (optionally with `tags` or `nrn`). From the result, take the entry that matches the agent id and tags the user reports; if it is absent, the key belongs to another organization or the agent is not connected.
 
 If pings respond OK, the agent is ready. Inform the user:
 - Agent ID
@@ -196,9 +206,9 @@ If pings respond OK, the agent is ready. Inform the user:
 
 ### Step 7: Guide the user to trigger the first action
 
-**MANDATORY** — After confirming the agent is running, guide the user to create the entity and trigger the action. The agent receives notifications when actions are created through the platform (UI or API).
+**MANDATORY**: After confirming the agent is running, guide the user to create the entity and trigger the action. The agent receives notifications when actions are created through the platform (UI or API).
 
-**Recommended: use the UI for the first trigger** — it handles the two-step flow (create entity + create action) transparently.
+**Recommended: use the UI for the first trigger**: it handles the two-step flow (create entity + create action) transparently.
 
 Tell the user:
 
@@ -219,9 +229,9 @@ Tell the user:
 >
 > Monitor the agent logs with: `tail -f /tmp/np-agent.log`
 >
-> When you see the agent executing scripts (build_context, do_tofu), let me know — I can help troubleshoot if anything fails.
+> When you see the agent executing scripts (build_context, do_tofu), let me know. I can help troubleshoot if anything fails.
 
-**API/CLI alternative:** Creating via API requires two calls — first create the entity (`POST /service` or `POST /scope`), then create the action instance (`POST /service/{id}/action` or `POST /scope/{id}/action`). Without the second call, the entity stays in `pending` and no notification reaches the agent. See `np-developer-actions` docs/services.md for the full API flow.
+**API alternative** (writes: these tools go through only if this connection's token allows them; confirm with the user first): creating via API requires two calls. First create the entity with `np_create {entity: "service", body}` or `np_create {entity: "scope", body}`, then create the action instance with `np_create {entity: "service/action", id: "<service-id>", body}` or `np_create {entity: "scope/action", id: "<scope-id>", body}`. Without the second call, the entity stays in `pending` and no notification reaches the agent. `np_describe {entity: "service/action", include_body_schema: true}` gives the body. See `np_skill_read {name: "np-developer-actions", path: "docs/services.md"}` for the full flow.
 
 ### Post-setup: Iterative testing cycle
 
@@ -230,22 +240,14 @@ Once the agent is running and an action has been triggered, the development cycl
 ```
 1. Edit script/workflow
 2. Trigger action (from UI, API, or resend notification for retesting)
-3. View agent logs: tail -f /tmp/np-agent.log
+3. View agent logs: tail -f /tmp/np-agent.log  (the user's terminal)
 4. If it fails: fix -> resend notification (without recreating the resource)
 5. Repeat until it works
 ```
 
-To resend a notification without recreating the resource:
+To find the notification ID: `np_list {entity: "notification", filters: {nrn: "<nrn>"}}` (`nrn` is required; add `include_results: true` to see results). From the result, take the most recent entries.
 
-```
-/np-notification-manager resend <notification-id>
-```
-
-To find the notification ID:
-
-```
-/np-api fetch-api "/notification?nrn=<nrn>&per_page=5"
-```
+To resend a notification without recreating the resource (write; needs this connection's token to allow it, confirm with the user first): `np_create {entity: "notification/resend", id: "<notification-id>", body: {}}`. See `np_skill_read {name: "np-notification-manager"}`.
 
 ## Flags Reference
 
@@ -273,7 +275,7 @@ worker-orchestrated packages.
 
 ## Gotcha: The agent inherits env vars from the shell
 
-The agent passes **all** environment variables from the shell where it was started to the scripts it executes. If your shell has `AWS_PROFILE=something`, the scripts will use it even if `values.yaml` has a different profile configured.
+The agent passes **all** environment variables from the shell where it was started to the scripts it executes. If the shell has `AWS_PROFILE=something`, the scripts will use it even if `values.yaml` has a different profile configured.
 
 Scripts (`build_context`) must explicitly override cloud provider variables when `values.yaml` has a value. The correct pattern is:
 
@@ -284,7 +286,7 @@ if [ -n "$PROFILE_FROM_VALUES" ]; then
 fi
 ```
 
-If a script fails with "profile not found", verify which env vars the agent inherits with `env | grep AWS` in the shell where it runs.
+If a script fails with "profile not found", the user verifies which env vars the agent inherits with `env | grep AWS` in the shell where it runs (needs CLI).
 
 ## Environment Variables
 
@@ -313,7 +315,7 @@ resolution:       basepath + cmdline = ~/.np/org/repo/services/my-svc/entrypoint
 
 If the file is not found in any of the basepaths + command-folders, the agent returns: `"command not found in any allowed paths"`.
 
-Verify the path exists:
+The user verifies the path exists (needs CLI):
 
 ```bash
 ls -la ~/.np/<org>/<repo>/services/<service>/entrypoint/entrypoint
@@ -336,14 +338,16 @@ Symlinks are valid but the target must resolve within the basepaths.
 | "Malformed API key" | Key doesn't have `base64.base64` format | Verify the key in the UI |
 | "command not found in any allowed paths" | Script not in basepath | Verify symlink/clone in `~/.np/` |
 | "symlink points outside allowed paths" | Symlink target outside basepaths | Add folder with `-command-executor-command-folders` |
-| Notification arrives but script doesn't run | Agent tags don't match the channel selector | Compare agent `-tags` with channel selector |
+| Notification arrives but script doesn't run | Agent tags don't match the channel selector | Compare agent `-tags` with channel selector (`np_list {entity: "notification/channel", filters: {nrn: "<nrn>"}}`) |
 | "please login first" | `NULLPLATFORM_API_KEY` not set | Add bridge NP_API_KEY -> NULLPLATFORM_API_KEY in entrypoint |
 | Entrypoint fails silently (exit 1, no output) | Relative `SERVICE_PATH` doesn't resolve | Resolve absolute path in the entrypoint (see np-service-craft docs/troubleshooting.md) |
 | WebSocket disconnects | Network, expired token | The agent reconnects automatically (backoff 1s-20s) |
 | Heartbeat 404 | Server evicted the agent | The agent re-registers automatically |
-| Cloud credentials error when running tofu | No active cloud provider session | `aws sso login --profile <name>` or `az login` before starting the agent |
+| Cloud credentials error when running tofu | No active cloud provider session | `aws sso login --profile <name>` or `az login` before starting the agent (user's terminal) |
 
 ## Stopping the agent
+
+needs CLI: the user does it.
 
 ```bash
 # If running in foreground: Ctrl+C
@@ -351,4 +355,4 @@ Symlinks are valid but the target must resolve within the basepaths.
 kill $(pgrep np-agent)
 ```
 
-The agent does cleanup on SIGINT/SIGTERM: marks itself as inactive in the API.
+The agent does cleanup on SIGINT/SIGTERM: marks itself as inactive in the API (check with `np_list {entity: "controlplane/agent", filters: {status: "inactive"}}`).

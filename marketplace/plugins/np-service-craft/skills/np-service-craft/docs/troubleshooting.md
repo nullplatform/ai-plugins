@@ -34,15 +34,15 @@ Consolidated troubleshooting for service development and testing.
 |---------|-------|----------|
 | Notification delivered but script doesn't run | Agent tags don't match channel selector | Compare `--tags` with `tags_selectors` in binding |
 | "There is not a channel for the given parameters" | NRN mismatch between service_definition and binding | Ensure both use same NRN |
-| Notification status "success" but script failed | "success" = dispatch succeeded, not script | Check `/notification/<id>/result` for exitCode |
+| Notification status "success" but script failed | "success" = dispatch succeeded, not script | Check the notification's `results` for exitCode (`np_list {entity: "notification", filters: {nrn, include_results: true}}`) |
 
 ## CI mode (github channel)
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| `/notification/<id>/result` is 204 but no run appears | 204 only means GitHub accepted the dispatch. The GitHub App is not installed on that repo, the workflow is disabled, or `reference` does not exist | `gh run list -R <owner>/<repo> --workflow <file> --branch <ref>`; `/np-notification-manager inspect <id>` validates repo, ref and workflow |
-| `/result` is 422 | Payload too large for `workflow_dispatch` inputs, or the input name differs from the workflow's | Check the workflow's `inputs:` name; trim what the spec exports if the context is huge |
-| `/result` is 404 | Wrong `account`/`repository`/`workflow_id`, or the App has no access to the repo | Fix the channel config; confirm the App installation covers the repo |
+| Notification result is 204 but no run appears | 204 only means GitHub accepted the dispatch. The GitHub App is not installed on that repo, the workflow is disabled, or `reference` does not exist | `gh run list -R <owner>/<repo> --workflow <file> --branch <ref>` (`needs CLI: gh`); `np-notification-manager` inspect validates repo, ref and workflow |
+| Result is 422 | Payload too large for `workflow_dispatch` inputs, or the input name differs from the workflow's | Check the workflow's `inputs:` name; trim what the spec exports if the context is huge |
+| Result is 404 | Wrong `account`/`repository`/`workflow_id`, or the App has no access to the repo | Fix the channel config; confirm the App installation covers the repo |
 | Run is green, service stays `pending` | The handler never called `np service action update --results` (or `np link action update`) | Add the update call; ensure the run fails loudly on error (`set -euo pipefail`) |
 | Run fails with "please login first" | `NULLPLATFORM_API_KEY` secret missing or not exported to the step | Export it at job or step level; the bridge does nothing here |
 | Two runs per action | Two active channels match the spec (often one with an empty filter) | List channels for the NRN; fix or delete the broad one |
@@ -62,7 +62,7 @@ Consolidated troubleshooting for service development and testing.
 
 | Problem | Cause | Solution |
 |---------|-------|----------|
-| Link pending, no action created | `use_default_actions` only creates specs, not instances | Create action manually: `POST /link/{id}/action` |
+| Link pending, no action created | `use_default_actions` only creates specs, not instances | Create action manually: `np_create {entity: "link/action", params: {linkId}, body: {specification_id}}` |
 | Link spec schema empty in API | Used `specification_schema` instead of `attributes.schema` | Move schema inside `attributes.schema` in template |
 | Parameters not appearing after link | Missing `export: true` on spec fields | Add export config, redeploy spec |
 | Some parameters missing (e.g., kms_key_arn) | Field value is empty | NP only creates parameters for non-empty attributes |
@@ -73,7 +73,7 @@ Consolidated troubleshooting for service development and testing.
 | Problem | Cause | Solution |
 |---------|-------|----------|
 | "config profile (X) could not be found" | The agent inherits `AWS_PROFILE` (or other env var) from the shell where it was started, and that profile doesn't exist or isn't correct | Configure the correct profile in `values.yaml`. The `build_context` must always override (without `[ -z ]` check). See `np-service-workflows` docs/build-context-patterns.md |
-| Cloud credentials error running tofu | No active cloud session for the configured profile | `aws sso login --profile <name>` or `az login` before starting the agent |
+| Cloud credentials error running tofu | No active cloud session for the configured profile | `aws sso login --profile <name>` or `az login` before starting the agent (user side, `needs CLI: cloud CLI`) |
 | Scripts create auxiliary resources that fail | The build_context may create resources (e.g., tfstate bucket) that aren't in deployment/main.tf and require extra permissions | Review scripts in addition to terraform to understand all required permissions |
 | AWS lifecycle rule "missing filter" | AWS provider requires explicit `filter {}` | Add `filter {}` even when applying to all objects |
 
@@ -94,25 +94,20 @@ Consolidated troubleshooting for service development and testing.
 | Every check red on the release-please PR | Bot-opened PR runs are held | Expected; `auto-merge-release` merges it |
 | Repo missing from the docs index | Not named `services-*` / `scopes-*`, private, no release yet, template placeholders still in the spec, or the daily sync PR is still pending | Fix the name, visibility or placeholders, cut a first release, then review the sync PR in `nullplatform/docsite` (its summary lists repos skipped for placeholders or without a release). Don't add the row by hand |
 
-## Diagnostic Commands
+## Worker never starts (agent mode)
 
-```bash
-# Find notifications for a service
-/np-api fetch-api "/notification?nrn=<app_nrn_encoded>&source=service&per_page=5"
+The package published fine but its first action hangs or fails. In order of likelihood:
+the image's registry is not in `worker.allowedRegistries`; the package slug is not in
+`worker_orchestrated_packages`; the channel's entrypoint path does not exist in the image
+(association default `/app/packages/<slug>/entrypoint` vs the reference Dockerfiles'
+`/app/pkg/<slug>/entrypoint/entrypoint`); `tags_selectors` do not match the agent's tags.
+None is validated at `tofu apply`.
 
-# Check notification delivery result
-/np-api fetch-api "/notification/<id>/result"
+## Diagnostic Calls
 
-# Resend notification without recreating service
-/np-service-craft resend-notification <notification_id>
-
-# Check service spec exists
-/np-api fetch-api "/service_specification?slug=<slug>"
-
-# Check agent is registered (agent mode)
-/np-api fetch-api "/controlplane/agent"
-
-# CI mode: which channel handles the spec, then the runs it triggered
-/np-api fetch-api "/notification/channel?nrn=<nrn>&status=active&limit=100" | jq '(.results // .)[] | select(.type=="github")'
-gh run list -R <owner>/<repo> --workflow <workflow_id> --branch <reference> -L 5
-```
+- Find notifications for a service: `np_list {entity: "notification", filters: {nrn: "<app_nrn>", source: "service", include_results: true}}`
+- Resend a notification without recreating the service (writes; confirm first): `np_create {entity: "notification/resend", id: "<notification_id>", body: {}}`
+- Check the service spec exists: `np_list {entity: "service_specification", filters: {nrn: "<nrn>"}}`, take the slug from the result (no `slug` filter)
+- Check the agent is registered (agent mode): `np_list {entity: "controlplane/agent"}`
+- CI mode: which channel handles the spec — `np_list {entity: "notification/channel", filters: {nrn: "<nrn>", type: "github"}}`; the runs it triggered are `needs CLI: gh` (`gh run list -R <owner>/<repo> --workflow <workflow_id> --branch <reference> -L 5`)
+- Agent log and local files: `needs CLI: local agent log`

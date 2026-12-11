@@ -15,9 +15,19 @@ action slug.
 
 ## Handler CRUD (same shape for both; swap `interceptors` ↔ `events`)
 
-```bash
-catalog-api.sh GET  /specifications/<specId>/interceptors
-catalog-api.sh POST /specifications/<specId>/interceptors '{
+needs CLI: catalog API. No tool lists or writes handlers, actions or their history. Draft the
+handler body and return it for the user to apply. The requests, for reference:
+
+```http
+GET    /specifications/<specId>/interceptors
+POST   /specifications/<specId>/interceptors
+GET    /specifications/<specId>/interceptors/<handlerId>
+PATCH  /specifications/<specId>/interceptors/<handlerId>      # {"enabled": false}
+DELETE /specifications/<specId>/interceptors/<handlerId>
+```
+
+```json
+{
   "action": "create",
   "url": "https://hooks.example.com/gate",
   "method": "POST",
@@ -26,10 +36,7 @@ catalog-api.sh POST /specifications/<specId>/interceptors '{
   "payload_format": "cloud_events",
   "timeout_ms": 5000,
   "retry": { "max_attempts": 3, "backoff_ms": 500 }
-}'
-catalog-api.sh GET    /specifications/<specId>/interceptors/<handlerId>
-catalog-api.sh PATCH  /specifications/<specId>/interceptors/<handlerId> '{"enabled": false}'
-catalog-api.sh DELETE /specifications/<specId>/interceptors/<handlerId>
+}
 ```
 
 - Create requires `action` + `url`. `url` supports `${...}` templates.
@@ -68,18 +75,13 @@ to enum values and aliases, not action slugs.
 
 ### Executing
 
-```bash
-# Fire an action against an instance (body validated against the action's input schema)
-# → 202 with a PENDING execution record
-catalog-api.sh POST /actions/service/<entityId>/reboot '{"force": true}'
+needs CLI: catalog API. The requests, for reference:
 
-# Execution history for an instance
-catalog-api.sh GET '/actions/service/<entityId>/history?limit=30'
-
-# Read / advance one execution (async executors report status + output here)
-# status enum: pending | success | failed
-catalog-api.sh GET   /actions/service/executions/<executionId>
-catalog-api.sh PATCH /actions/service/executions/<executionId> '{"status": "success", "output": {...}}'
+```http
+POST  /actions/service/<entityId>/reboot               # {"force": true}; validated against the input schema → 202, PENDING execution
+GET   /actions/service/<entityId>/history?limit=30     # execution history for an instance
+GET   /actions/service/executions/<executionId>        # read one execution
+PATCH /actions/service/executions/<executionId>        # {"status": "success", "output": {...}}; status: pending | success | failed
 ```
 
 Execution flow: the POST validates input, runs the action's interceptors (they

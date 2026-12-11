@@ -4,9 +4,12 @@ Services are provisioned infrastructure. There are two types:
 - **dependency**: databases, caches, load balancers, etc.
 - **scope**: internal representation of a scope (only for UUID providers)
 
-## @endpoint /service/{id}
+Writes below (`np_create` / `np_patch` / `np_delete`) go through only if this connection's token allows them; confirm with the user before each one. Step-by-step flows for them are in
+`skills/np-developer-actions` (`np_skill_read {name: "np-developer-actions"}`).
 
-Gets details of a service.
+## @endpoint service (read)
+
+Gets details of a service. Tool: `np_read {entity: "service", id}`.
 
 ### Parameters
 - `id` (path, required): Service UUID
@@ -32,31 +35,30 @@ Gets details of a service.
 - `messages[]`: Events (may be empty - see service actions)
 
 ### Navigation
-- **→ specification**: `specification_id` → `/service_specification/{specification_id}`
-- **→ actions**: `/service/{id}/action`
+- **→ specification**: `specification_id` → `np_read {entity: "service_specification", id}`
+- **→ actions**: `np_list {entity: "service/action", params: {serviceId: "<id>"}}`
 - **→ linked apps**: parse `linkable_to[]` NRNs
 
 ### Example
-```bash
-np-api fetch-api "/service/00000032-0000-4000-8000-000000000000"
-```
+`np_read {entity: "service", id: "00000032-0000-4000-8000-000000000000"}`
 
 ### Notes
 - `status: failed` requires manual intervention
-- `messages[]` may be empty even for failed - review `/service/{id}/action`
+- `messages[]` may be empty even for failed - review the service actions
 - `attributes` may contain sensitive credentials
 - Imported services (`imported: true`) don't execute provisioning
 
 ---
 
-## @endpoint /service
+## @endpoint service (list)
 
-Lists services by NRN.
+Lists services by NRN. Tool: `np_list {entity: "service", filters: {nrn, …}}`.
 
 ### Parameters
-- `nrn` (query, required): URL-encoded NRN
+- `nrn` (query, required): NRN
 - `type` (query): Filter by type: `dependency` | `scope`
-- `limit` (query): Maximum results (default 30)
+- `limit`, `offset` (query): Maximum results (default 30)
+- also declared by the server: `status`, `status:ne`, `specification_id`, `name`, `entity_nrn`, `sort`, `dimensions`, `include_messages`, `has_links`, `link_entity_nrn`
 
 ### NRN with Wildcards
 - `organization=123` → Only org-level services
@@ -65,55 +67,44 @@ Lists services by NRN.
 
 ### Response
 ```json
-{
-  "paging": {"offset": 0, "limit": 1500},
-  "results": [...]
-}
+{"paging": {"offset": 0, "limit": 1500}, "results": [...]}
 ```
 
 ### Example
-```bash
-# All services of an organization
-np-api fetch-api "/service?nrn=organization%3D1:account%3D*&limit=1500"
-
-# Services of a specific account
-np-api fetch-api "/service?nrn=organization%3D1:account%3D2"
-```
+- All services of an organization: `np_list {entity: "service", filters: {nrn: "organization=1:account=*", limit: 1500}}`
+- Services of a specific account: `np_list {entity: "service", filters: {nrn: "organization=1:account=2"}}`
 
 ### GOTCHA: Do not use application_id as query param
-- `GET /service?application_id=X` **does NOT work** — returns HTTP 403 ("Insufficient permissions") but the real error is that this filter is not supported.
-- To list services of an application, always use NRN filter:
-```bash
-np-api fetch-api "/service?nrn=organization%3D<org>%3Aaccount%3D<acc>%3Anamespace%3D<ns>%3Aapplication%3D<app>"
-```
+- Listing services with `application_id` **does NOT work** — the API returns HTTP 403 ("Insufficient permissions") but the real error is that this filter is not supported.
+- To list services of an application, always use the NRN filter:
+  `np_list {entity: "service", filters: {nrn: "organization=<org>:account=<acc>:namespace=<ns>:application=<app>"}}`
 
 ### GOTCHA: Visible services vs owned services (owned by app)
 
-The `/service?nrn=<app_nrn>` endpoint returns **all visible services** for that application, including services inherited from upper levels (namespace, account, organization). This is the same as what the frontend shows in the "Available" tab.
+The `service` list with an application NRN returns **all visible services** for that application, including services inherited from upper levels (namespace, account, organization). This is the same as what the frontend shows in the "Available" tab.
 
-To get only services **owned by an application** ("Owned by App" tab in the UI), you must filter client-side by `entity_nrn`:
+To get only services **owned by an application** ("Owned by App" tab in the UI):
 
-```bash
-# 1. Get all visible services
-np-api fetch-api "/service?nrn=organization%3D<org>%3Aaccount%3D<acc>%3Anamespace%3D<ns>%3Aapplication%3D<app>&type=dependency&limit=300"
+1. Get all visible services: `np_list {entity: "service", filters: {nrn: "<application nrn>", type: "dependency", limit: 300}}`
+2. From the result, keep those whose `entity_nrn` ends with `application=<app_id>`.
 
-# 2. Filter those whose entity_nrn == application's NRN
-# Only services whose entity_nrn ends with "application=<app_id>" are owned by that app
-```
-
-There is **no** `entity_nrn` query param in the API. Filtering is always client-side.
+The original API had no `entity_nrn` query param and filtered only client-side. This server's
+catalog does declare `entity_nrn` as a filter: it may be tried, but check that the result is
+narrowed and, if not, filter yourself.
 
 ---
 
-## @endpoint /service/{id}/action
+## @endpoint service/action (list)
 
-Lists actions executed on a service (GET) or creates a new action (POST via np-developer-actions).
+Lists actions executed on a service (GET) or creates a new action (POST). Tool:
+`np_list {entity: "service/action", params: {serviceId: "<id>"}, filters: {…}}`.
 
-### Parameters (GET)
-- `id` (path, required): Service UUID
-- `limit` (query): Maximum results
+### Parameters (list)
+- `serviceId` (path, required): Service UUID
+- `limit`, `offset`, `status`, `name`, `sort` (query)
+- `include_messages` (query): includes execution logs; **recommended** when diagnosing
 
-### Response (GET)
+### Response (list)
 ```json
 {
   "results": [
@@ -131,12 +122,12 @@ Lists actions executed on a service (GET) or creates a new action (POST via np-d
 }
 ```
 
-### POST (create action) - via np-developer-actions
+### Create action (write)
 
 To create an action on a service (e.g., trigger provisioning):
+`np_create {entity: "service/action", params: {serviceId: "<id>"}, body: {…}}`
 
 ```json
-POST /service/{id}/action
 {
   "name": "create-<service-slug>",
   "specification_id": "<action_specification_id>",
@@ -145,40 +136,37 @@ POST /service/{id}/action
 ```
 
 - `name`: Convention: `<action_type>-<service_slug>` (e.g., "create-my-queue")
-- `specification_id`: Action specification ID (obtained from `/service_specification/{spec_id}/action_specification`)
+- `specification_id`: Action specification ID (from `np_list {entity: "service_specification/action_specification", params: {serviceSpecificationId}}`)
 - `parameters`: Values according to the action specification's `parameters.schema`
 
-**NOTE**: To execute this POST, use `/np-developer-actions exec-api`. See `docs/services.md` in np-developer-actions.
+Flow in `skills/np-developer-actions`.
 
 ### Navigation
-- **→ action details**: `/service/{id}/action/{action_id}?include_messages=true`
+- **→ action details**: the same list with `include_messages: true`, action by `id` (or `np_read {entity: "service/action", params: {serviceId, id}}` without messages)
 - **← deployment**: filter by `parameters.deployment_id`
 
 ### Example
-```bash
-# List all actions of a service
-np-api fetch-api "/service/00000032-0000-4000-8000-000000000000/action?limit=200"
-```
+`np_list {entity: "service/action", params: {serviceId: "00000032-0000-4000-8000-000000000000"}, filters: {limit: 200}}`
 
 ### Notes
-- **This is the endpoint for getting deployment actions** - `/deployment/{id}/action` does NOT exist
+- **This is the endpoint for getting deployment actions** - a deployment has no action list of its own
 - For actions of a specific deployment: filter by `parameters.deployment_id`
 - Deployment action types: start-blue-green, switch-traffic, finalize-blue-green
 - Service provisioning action types: create, update, delete, custom
-- Creating a service requires **two requests**: first `POST /service`, then `POST /service/{id}/action` with the CREATE action spec. Without the second request, the service stays in `pending` indefinitely
+- Creating a service requires **two requests**: first `np_create {entity: "service", body}`, then `np_create {entity: "service/action", …}` with the CREATE action spec. Without the second request, the service stays in `pending` indefinitely
 
 ---
 
-## @endpoint /service/{id}/action/{action_id}
+## @endpoint service/action (read)
 
-Gets details of a specific action.
+Gets details of a specific action. Tool: `np_read {entity: "service/action", params: {serviceId, id: "<action_id>"}}`.
 
 ### Parameters
-- `id` (path, required): Service UUID
-- `action_id` (path, required): Action UUID
-- `include_messages` (query, **recommended**): Includes execution logs
+- `serviceId`, `id` (path, required): Service UUID, action UUID
+- `include_messages` (query, **recommended**): includes execution logs. `needs CLI`: the OpenAPI
+  does not declare it on this read, so `np_read` drops it; use the list above with `include_messages: true` and take the action by `id`.
 
-### Response (with include_messages=true)
+### Response (with include_messages)
 ```json
 {
   "id": "uuid",
@@ -193,27 +181,23 @@ Gets details of a specific action.
 }
 ```
 
-### Example
-```bash
-np-api fetch-api "/service/00000032-0000-4000-8000-000000000000/action/00000035-0000-4000-8000-000000000000?include_messages=true"
-```
-
 ### Notes
-- Without `include_messages=true`, the messages array comes empty
+- Without `include_messages`, the messages array comes empty
 - Action messages show workflow details not visible in deployment messages
 - Reveals: internal steps, executed commands, specific errors
-- **IMPORTANT**: The `specification_id` field of a service action is an **internal action specification**, NOT a service_specification. Don't confuse with `service.specification_id` which does point to `/service_specification/{id}`
+- **IMPORTANT**: The `specification_id` field of a service action is an **internal action specification**, NOT a service_specification. Don't confuse with `service.specification_id` which does point to `service_specification`
 
 ---
 
-## @endpoint /service_specification
+## @endpoint service_specification (list)
 
-Lists available service specifications. Each service specification defines a type of service that can be provisioned (e.g., SQS Queue, Postgres DB, Redis).
+Lists available service specifications. Each service specification defines a type of service that can be provisioned (e.g., SQS Queue, Postgres DB, Redis). Tool:
+`np_list {entity: "service_specification", filters: {nrn, type, limit}}`.
 
 ### Parameters
-- `nrn` (query, required): URL-encoded NRN. Use application-level NRN to get specs available in that context.
-- `type` (query): Filter by type: `dependency` (infrastructure) | `scope` (scopes)
-- `limit` (query): Maximum results (default 30)
+- `nrn` (query, required): NRN. Use application-level NRN to get specs available in that context.
+- `type` (query): `dependency` (infrastructure) | `scope` (scopes)
+- `limit`, `offset` (query): Maximum results (default 30)
 
 ### Response
 ```json
@@ -225,11 +209,7 @@ Lists available service specifications. Each service specification defines a typ
       "name": "SQS Queue",
       "slug": "sqs-queue",
       "type": "dependency",
-      "selectors": {
-        "category": "Messaging Services",
-        "sub_category": "Message Queue",
-        "provider": "AWS"
-      },
+      "selectors": {"category": "Messaging Services", "sub_category": "Message Queue", "provider": "AWS"},
       "schema": {},
       "default_configuration": {},
       "created_at": "...",
@@ -240,13 +220,8 @@ Lists available service specifications. Each service specification defines a typ
 ```
 
 ### Example
-```bash
-# Dependency service specifications for an application
-np-api fetch-api "/service_specification?nrn=organization%3D<org>%3Aaccount%3D<acc>%3Anamespace%3D<ns>%3Aapplication%3D<app>&type=dependency&limit=100"
-
-# Scope service specifications for an account
-np-api fetch-api "/service_specification?nrn=organization%3D<org>%3Aaccount%3D<acc>&type=scope"
-```
+- Dependency specs for an application: `np_list {entity: "service_specification", filters: {nrn: "organization=<org>:account=<acc>:namespace=<ns>:application=<app>", type: "dependency", limit: 100}}`
+- Scope specs for an account: `np_list {entity: "service_specification", filters: {nrn: "organization=<org>:account=<acc>", type: "scope"}}`
 
 ### Notes
 - `type=dependency`: databases, queues, caches, etc. (used by "+ New service" in the UI)
@@ -255,13 +230,13 @@ np-api fetch-api "/service_specification?nrn=organization%3D<org>%3Aaccount%3D<a
 
 ---
 
-## @endpoint /service_specification/{id}
+## @endpoint service_specification (read)
 
-Gets the template/blueprint of a service.
+Gets the template/blueprint of a service. Tool: `np_read {entity: "service_specification", id}`.
 
 ### Parameters
 - `id` (path, required): Specification UUID
-- `application_id` (query, optional): Application ID (the frontend sends it for context)
+- (The frontend also sent `application_id` for context; the OpenAPI does not declare it here and the read works without it.)
 
 ### Response
 - `id`: UUID
@@ -278,13 +253,11 @@ Gets the template/blueprint of a service.
 - `created_at`, `updated_at`: timestamps
 
 ### Example
-```bash
-np-api fetch-api "/service_specification/00000011-0000-4000-8000-000000000000?application_id=4"
-```
+`np_read {entity: "service_specification", id: "00000011-0000-4000-8000-000000000000"}`
 
 ### Notes
 - `attributes.schema` defines the service's **output attributes** (e.g., queue_arn, host, port). Don't confuse with input parameters for creating the service.
-- The **input parameters** for creating a service are obtained from the CREATE action specification via `/service_specification/{id}/action_specification`
+- The **input parameters** for creating a service are obtained from the CREATE action specification (`service_specification/action_specification`)
 - `use_default_actions: true` indicates that action specs (CREATE, UPDATE, DELETE) were auto-generated when this spec was created
 - **`export` field in attributes.schema.properties**: determines which attributes are injected as parameters when linking the service:
   - `"export": true` → exported as plaintext parameter
@@ -294,12 +267,10 @@ np-api fetch-api "/service_specification/00000011-0000-4000-8000-000000000000?ap
 
 ---
 
-## @endpoint /service_specification/{id}/link_specification
+## @endpoint service_specification/link_specification (list)
 
-Lists link specifications associated with a service specification.
-
-### Parameters
-- `id` (path, required): Service specification UUID
+Lists link specifications associated with a service specification. Tool:
+`np_list {entity: "service_specification/link_specification", params: {id: "<service_specification_id>"}}`.
 
 ### Response
 ```json
@@ -319,23 +290,16 @@ Lists link specifications associated with a service specification.
 }
 ```
 
-### Example
-```bash
-np-api fetch-api "/service_specification/00000011-0000-4000-8000-000000000000/link_specification"
-```
-
 ### Notes
 - Useful to know which link specifications are associated with a service type
 - The frontend queries this when creating a service to show linking options
 
 ---
 
-## @endpoint /service_specification/{id}/action_specification
+## @endpoint service_specification/action_specification (list)
 
-Lists action specifications of a service specification (available action templates).
-
-### Parameters
-- `id` (path, required): Service specification UUID
+Lists action specifications of a service specification (available action templates). Tool:
+`np_list {entity: "service_specification/action_specification", params: {serviceSpecificationId: "<id>"}}`.
 
 ### Response
 ```json
@@ -359,13 +323,11 @@ Lists action specifications of a service specification (available action templat
 ```
 
 ### Navigation
-- **← service_specification**: `/service_specification/{id}`
-- **→ action instances**: `/service/{service_id}/action` (instances of these specs)
+- **← service_specification**: `np_read {entity: "service_specification", id}`
+- **→ action instances**: `np_list {entity: "service/action", params: {serviceId}}` (instances of these specs)
 
 ### Example
-```bash
-np-api fetch-api "/service_specification/00000033-0000-4000-8000-000000000000/action_specification"
-```
+`np_list {entity: "service_specification/action_specification", params: {serviceSpecificationId: "00000033-0000-4000-8000-000000000000"}}`
 
 ### Notes
 - `use_default_actions: true` automatically generates specs of type create, update, delete
@@ -376,12 +338,14 @@ np-api fetch-api "/service_specification/00000033-0000-4000-8000-000000000000/ac
 
 ---
 
-## @endpoint /link
+## @endpoint link (list)
 
-Lists links (service → application connections) filtered by NRN.
+Lists links (service → application connections) filtered by NRN. Tool:
+`np_list {entity: "link", filters: {nrn}}`.
 
 ### Parameters
-- `nrn` (query, required): URL-encoded application NRN. Use **application-level** NRN to get only that app's links.
+- `nrn` (query, required): application NRN. Use the **application-level** NRN to get only that app's links.
+- also declared: `service_id`, `status`, `status:ne`, `include_messages`, `show_descendants`, `limit`, `offset`
 
 ### Response
 ```json
@@ -409,30 +373,24 @@ Lists links (service → application connections) filtered by NRN.
 ```
 
 ### Navigation
-- **→ link detail**: `/link/{id}`
-- **→ link actions**: `/link/{id}/action`
-- **→ linked service**: `service_id` → `/service/{service_id}`
+- **→ link detail**: `np_read {entity: "link", id}`
+- **→ link actions**: `np_list {entity: "link/action", params: {linkId: "<id>"}}`
+- **→ linked service**: `service_id` → `np_read {entity: "service", id}`
 
 ### Example
-```bash
-# Links of a specific application
-np-api fetch-api "/link?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>%3Anamespace%3D<ns_id>%3Aapplication%3D<app_id>"
-```
+`np_list {entity: "link", filters: {nrn: "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>"}}`
 
 ### Notes
-- Without application-level NRN filter, returns links from the entire platform (thousands)
-- The `service_id` field allows correlating with `/service/{id}` to know which service is linked
+- Without an application-level NRN filter, returns links from the entire platform (thousands)
+- The `service_id` field allows correlating with the service to know which is linked
 - The `attributes` field contains exported parameters (credentials, URLs, etc.)
-- Parameters of type `linked_service` in `/parameter` are automatically generated by links
+- Parameters of type `linked_service` in `parameter` are automatically generated by links
 
 ---
 
-## @endpoint /link/{id}
+## @endpoint link (read)
 
-Gets detail of a specific link.
-
-### Parameters
-- `id` (path, required): Link UUID
+Gets detail of a specific link. Tool: `np_read {entity: "link", id}`.
 
 ### Response
 - `id`: Link UUID
@@ -448,26 +406,26 @@ Gets detail of a specific link.
 - `messages[]`: Link events
 
 ### Navigation
-- **→ link actions**: `/link/{id}/action`
-- **→ service**: `service_id` → `/service/{service_id}`
+- **→ link actions**: `np_list {entity: "link/action", params: {linkId: "<id>"}}`
+- **→ service**: `service_id` → `np_read {entity: "service", id}`
 
 ### Example
-```bash
-np-api fetch-api "/link/00000028-0000-4000-8000-000000000000"
-```
+`np_read {entity: "link", id: "00000028-0000-4000-8000-000000000000"}`
 
 ### Notes
-- If `status: failed`, review `/link/{id}/action` to diagnose
+- If `status: failed`, review the link actions to diagnose
 - `attributes` may contain sensitive credentials
 
 ---
 
-## @endpoint /link/{id}/action
+## @endpoint link/action (list)
 
-Lists actions executed on a link (create, update, delete).
+Lists actions executed on a link (create, update, delete). Tool:
+`np_list {entity: "link/action", params: {linkId: "<id>"}, filters: {…}}`.
 
 ### Parameters
-- `id` (path, required): Link UUID
+- `linkId` (path, required): Link UUID
+- `include_messages`, `status`, `name`, `sort`, `limit`, `offset` (query)
 
 ### Response
 ```json
@@ -490,19 +448,17 @@ Lists actions executed on a link (create, update, delete).
 ```
 
 ### Navigation
-- **← link**: `/link/{id}`
+- **← link**: `np_read {entity: "link", id}`
 
 ### Example
-```bash
-np-api fetch-api "/link/00000028-0000-4000-8000-000000000000/action"
-```
+`np_list {entity: "link/action", params: {linkId: "00000028-0000-4000-8000-000000000000"}}`
 
-### POST (create action) - via np-developer-actions
+### Create action (write)
 
 To create an action on a link (e.g., provisioning on create, deprovisioning on delete):
+`np_create {entity: "link/action", params: {linkId: "<id>"}, body: {…}}`
 
 ```json
-POST /link/{id}/action
 {
   "name": "delete-<link-slug>",
   "specification_id": "<delete_action_specification_id>",
@@ -511,7 +467,7 @@ POST /link/{id}/action
 ```
 
 - `name`: Convention: `<action_type>-<link_slug>` (e.g., "delete-lnk-prices-prod")
-- `specification_id`: Delete action specification ID (obtained from `/link_specification/{spec_id}/action_specification`)
+- `specification_id`: Delete action specification ID (from `np_list {entity: "link_specification/action_specification", params: {linkSpecificationId}}`)
 - `parameters`: Values according to the delete action specification's `parameters.schema`
 
 **NOTE**: This is the method the UI uses to delete links with `use_default_actions: true`.
@@ -520,56 +476,32 @@ Creates a delete action that an agent processes to deprovision resources (delete
 ### Notes
 - This is where the actual link provisioning errors are
 - The `parameters` field shows what was sent, `results` shows what was generated (e.g., credentials)
-- For detailed messages of a failed action: `/link/{id}/action/{action_id}?include_messages=true`
-- To **delete** links with `use_default_actions: true`: create a delete action with POST (see np-developer-actions `service-links.md`). This executes deprovisioning.
+- For detailed messages of a failed action: the same list with `include_messages: true`
+- To **delete** links with `use_default_actions: true`: create a delete action (above). This executes deprovisioning (flow in `skills/np-developer-actions`, service links).
 - Deletion via action is asynchronous — the link goes through `deleting` status before disappearing
 
 ---
 
-## @endpoint /application/{app_id}/service/{service_id}/link/{link_id}
+## Link and its actions nested under application and service (no tool)
 
-Gets a service link (service → application connection). Alternative endpoint nested under application/service.
+Alternative endpoints nested under application/service for a link and its actions.
+`needs CLI: reading a link or its actions nested under its application and service` — no tool
+does it. Use `np_read {entity: "link", id}` and
+`np_list {entity: "link/action", params: {linkId}}` instead, which return the link and its actions.
 
-### Parameters
-- `app_id` (path): Application ID
-- `service_id` (path): Service UUID
-- `link_id` (path): Link ID
-
-### Response
-- `id`: Link ID
-- `service_id`: Service UUID
-- `application_id`: Application ID
-- `status`: Link status
-- `parameters`: Variables exported to the app
-
-### Navigation
-- **→ link actions**: `/application/{app_id}/service/{service_id}/link/{link_id}/action`
-
-### Notes
-- Actual linking errors are in the `/action` endpoint
+Response of the nested link: `id`, `service_id`, `application_id`, `status`, `parameters`
+(variables exported to the app). Actual linking errors are in the actions.
 
 ---
 
-## @endpoint /application/{app_id}/service/{service_id}/link/{link_id}/action
+## @endpoint link_specification (list)
 
-Gets service link actions.
-
-### Example
-```bash
-np-api fetch-api "/application/123/service/abc-uuid/link/789/action"
-```
-
-### Notes
-- This is where the actual link provisioning errors are
-
----
-
-## @endpoint /link_specification
-
-Lists available link specifications. Each link specification defines the template for creating a link of a specific service type.
+Lists available link specifications. Each link specification defines the template for creating a link of a specific service type. Tool:
+`np_list {entity: "link_specification", filters: {nrn}}`.
 
 ### Parameters
-- `nrn` (query, required): URL-encoded NRN (at account level)
+- `nrn` (query, required): NRN (at account level)
+- `limit`, `offset` (query)
 
 ### Response
 ```json
@@ -596,7 +528,7 @@ This allows matching: given a service with `specification_id = X`, search for th
 
 ### Known link specifications
 
-| Name | ID | Service Spec ID | use_default_actions | status in POST |
+| Name | ID | Service Spec ID | use_default_actions | status in create |
 | --- | --- | --- | --- | --- |
 | Link SQS Queue | `00000027-0000-4000-8000-000000000000` | `00000011-...` (SQS Queue) | false | `"active"` |
 | Link PostgreSQL | `00000012-0000-4000-8000-000000000000` | `00000016-...` | false | `"active"` |
@@ -611,24 +543,20 @@ This allows matching: given a service with `specification_id = X`, search for th
 | Link cache | `00000026-0000-4000-8000-000000000000` | `00000023-...` | **true** | don't send |
 
 ### Example
-```bash
-np-api fetch-api "/link_specification?nrn=organization%3D1%3Aaccount%3D2"
-```
+`np_list {entity: "link_specification", filters: {nrn: "organization=1:account=2"}}`
 
 ### Notes
 - IDs may vary between organizations. Always query this endpoint to get the correct ID.
-- **`use_default_actions: true`**: when creating the link specification, action specifications are generated (CREATE, UPDATE, DELETE). Query with `/link_specification/{id}/action_specification`. The client creates the action with `POST /link/{id}/action`, an agent processes it and provisions resources (e.g., create DB user, generate password), transitioning the link to `active`.
+- **`use_default_actions: true`**: when creating the link specification, action specifications are generated (CREATE, UPDATE, DELETE), listed with `link_specification/action_specification`. The client creates the action with `np_create {entity: "link/action", …}`, an agent processes it and provisions resources (e.g., create DB user, generate password), transitioning the link to `active`.
 - **`use_default_actions: false`**: no action specifications exist. No agent processes the link. Must be created with `"status": "active"` to be active immediately. Without this field, the link stays in `pending` forever.
-- The `use_default_actions` field is **critical** for determining how to create a link. See `POST /link` documentation in np-developer-actions.
+- The `use_default_actions` field is **critical** for determining how to create a link (`np_create {entity: "link", body}`; flow in `skills/np-developer-actions`).
 
 ---
 
-## @endpoint /link_specification/{id}/action_specification
+## @endpoint link_specification/action_specification (list)
 
-Lists action specifications of a link specification. Only exist for link specifications with `use_default_actions: true`.
-
-### Parameters
-- `id` (path, required): Link specification UUID
+Lists action specifications of a link specification. Only exist for link specifications with `use_default_actions: true`. Tool:
+`np_list {entity: "link_specification/action_specification", params: {linkSpecificationId: "<id>"}}`.
 
 ### Response
 ```json
@@ -654,14 +582,12 @@ Lists action specifications of a link specification. Only exist for link specifi
 - `parameters.schema.properties[].target`: which link `attribute` the result maps to
 
 ### Example
-```bash
-np-api fetch-api "/link_specification/00000025-0000-4000-8000-000000000000/action_specification"
-```
+`np_list {entity: "link_specification/action_specification", params: {linkSpecificationId: "00000025-0000-4000-8000-000000000000"}}`
 
 ### Notes
 - Only link specifications with `use_default_actions: true` have action specifications
-- The `create` type is needed for the second request when creating a link (`POST /link/{id}/action`)
-- Structure identical to `/service_specification/{id}/action_specification`
+- The `create` type is needed for the second request when creating a link (`np_create {entity: "link/action", …}`)
+- Structure identical to `service_specification/action_specification`
 
 ---
 
@@ -684,23 +610,14 @@ Scope (UUID provider)
 
 ### Usage: List scopes by provider
 
-```bash
-# List all type=scope services of the org
-np-api fetch-api "/service?nrn=organization%3D{org_id}:account%3D*&type=scope&limit=1500"
-
-# Filter by provider (specification_id)
-| jq '[.results[] | select(.specification_id == "provider-UUID")]'
-```
+1. `np_list {entity: "service", filters: {nrn: "organization={org_id}:account=*", type: "scope", limit: 1500}}`
+2. Keep those whose `specification_id` = the provider UUID (or pass `specification_id` in `filters`).
 
 ### Usage: Compare capabilities between scopes
 
-```bash
-# Find scopes that don't have a certain capability
-jq '[.results[] |
-  select(.specification_id == "UUID") |
-  select((.attributes | has("traffic_management")) | not) |
-  {name, scope_id: (.entity_nrn | split("scope=")[1])}]'
-```
+Find scopes that don't have a certain capability: from the services of one `specification_id`,
+keep those whose `attributes` lacks the key (e.g. `traffic_management`), and report `name` and the
+`scope_id` (from `entity_nrn`, after `scope=`).
 
 ### Notes
 - Only scopes with UUID provider have an associated service

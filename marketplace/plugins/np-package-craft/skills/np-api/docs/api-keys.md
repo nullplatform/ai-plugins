@@ -2,9 +2,9 @@
 
 Credentials for programmatic access to the Nullplatform API.
 
-## @endpoint /api-key/{id}
+## @endpoint api_key (read)
 
-Gets details of a specific API key.
+Gets details of a specific API key. Tool: `np_read {entity: "api_key", id}`.
 
 ### Parameters
 - `id` (path, required): Numeric ID of the API key
@@ -16,9 +16,7 @@ Gets details of a specific API key.
 - `grants`: Array of assigned permissions
   - `nrn`: NRN of the context where the permission applies
   - `role_slug`: Identifier of the assigned role
-- `tags`: Array of key-value tags
-  - `key`: Tag name
-  - `value`: Tag value
+- `tags`: Array of key-value tags (`key`, `value`)
 - `created_at`: Creation timestamp
 
 ### Known Roles
@@ -35,29 +33,18 @@ Gets details of a specific API key.
 - **← notification_channel**: The `agent` type channel references an API key
 
 ### Example
-```bash
-np-api fetch-api "/api-key/12345"
-```
+`np_read {entity: "api_key", id: "12345"}`
 
-### Example Response
 ```json
 {
   "id": 12345,
   "name": "SCOPE_DEFINITION_AGENT_ASSOCIATION",
   "api_key": "np_...8a4f",
   "grants": [
-    {
-      "nrn": "organization=1:account=2",
-      "role_slug": "controlplane:agent"
-    },
-    {
-      "nrn": "organization=1:account=2",
-      "role_slug": "ops"
-    }
+    {"nrn": "organization=1:account=2", "role_slug": "controlplane:agent"},
+    {"nrn": "organization=1:account=2", "role_slug": "ops"}
   ],
-  "tags": [
-    {"key": "managed-by", "value": "IaC"}
-  ],
+  "tags": [{"key": "managed-by", "value": "IaC"}],
   "created_at": "2025-01-25T10:30:00Z"
 }
 ```
@@ -69,87 +56,48 @@ np-api fetch-api "/api-key/12345"
 
 ---
 
-## @endpoint /api-key
+## @endpoint api_key (list)
 
-Lists API keys with filters.
+Lists API keys. Tool: `np_list {entity: "api_key", filters: {…}}`.
 
 ### Parameters
-- `nrn` (query, optional): Filter by NRN (URL-encoded)
 - `name` (query, optional): Filter by name
-- `limit` (query, optional): Maximum results (default: 30)
-- `offset` (query, optional): For pagination
+- `owner_id` (query, optional): Filter by owner
+- `limit`, `offset` (query, optional): Pagination (default limit 30)
+- `nrn` (query): the original filtered by NRN, but the server's catalog does not declare it for
+  this operation: it is ignored and reported back. Filter `grants[].nrn` yourself.
 
 ### Response
 ```json
-{
-  "paging": {
-    "total": 5,
-    "offset": 0,
-    "limit": 30
-  },
-  "results": [
-    {
-      "id": 12345,
-      "name": "SCOPE_DEFINITION_AGENT_ASSOCIATION",
-      "grants": [...],
-      "tags": [...],
-      "created_at": "..."
-    }
-  ]
-}
+{"paging": {"total": 5, "offset": 0, "limit": 30},
+ "results": [{"id": 12345, "name": "SCOPE_DEFINITION_AGENT_ASSOCIATION", "grants": [...], "tags": [...], "created_at": "..."}]}
 ```
 
 ### Navigation
-- **→ detail**: `results[].id` → `/api-key/{id}`
+- **→ detail**: `results[].id` → `np_read {entity: "api_key", id}`
 
 ### Examples
-```bash
-# List all API keys of an organization
-np-api fetch-api "/api-key?nrn=organization%3D1"
-
-# Search by specific name
-np-api fetch-api "/api-key?name=SCOPE_DEFINITION_AGENT_ASSOCIATION"
-
-# With pagination
-np-api fetch-api "/api-key?nrn=organization%3D1&limit=10&offset=0"
-```
+- Search by name: `np_list {entity: "api_key", filters: {name: "SCOPE_DEFINITION_AGENT_ASSOCIATION"}}`
+- With pagination: `np_list {entity: "api_key", filters: {limit: 10, offset: 0}}`
 
 ### Notes
-- The NRN must be URL-encoded (`=` → `%3D`, `:` → `%3A`)
 - Without filters returns keys accessible to the current user
 - Paginated response with `paging` and `results`
 
 ---
 
-## Common Use Cases
+## Common use cases
 
-### Diagnose Notification Channel Permissions
+### Diagnose notification channel permissions
 
 When a scope fails with "You're not authorized":
 
-```bash
-# 1. Get the scope's channel
-np-api fetch-api "https://notifications.nullplatform.com/notification/channel/{channel_id}"
+1. Get the scope's channel: `np_read {entity: "notification/channel", id: "<channel_id>"}`
+2. Search the API key by name (visible in the channel): `np_list {entity: "api_key", filters: {name: "SCOPE_DEFINITION_AGENT_ASSOCIATION"}}`
+3. View the grants: `np_read {entity: "api_key", id: "<api_key_id>"}`
+4. Verify it has `controlplane:agent` + `ops`
 
-# 2. Search the API key by name (visible in the channel)
-np-api fetch-api "/api-key?name=SCOPE_DEFINITION_AGENT_ASSOCIATION"
+### Compare API keys
 
-# 3. View the API key grants
-np-api fetch-api "/api-key/{api_key_id}"
-
-# 4. Verify it has: controlplane:agent + ops
-```
-
-### Compare API Keys
-
-To verify differences between a channel's API key and the agent's:
-
-```bash
-# Channel API key (created by Terraform)
-np-api fetch-api "/api-key/12345"
-
-# Agent API key (more permissions)
-np-api fetch-api "/api-key/12346"
-```
-
-The agent's typically has more roles than the channel's.
+To verify differences between a channel's API key and the agent's: `np_read {entity: "api_key", id}`
+for each (channel key created by Terraform vs the agent's key). The agent's typically has more roles.

@@ -9,32 +9,36 @@ the rule fires ─► the rule is on, and its scope covers the resource ─► t
   posts it / (email) the person's email setting sends it
 ```
 
-## What the API can and cannot show you
+## What this server can and cannot show you
 
-- You **can** read the rules, their state and scope, the categories, an emission's dry run, the organization's
-  announcements, and the deliveries of a notification or of a delivery destination.
-- You **cannot** read another person's inbox or Inbox settings: `GET /communications/inbox_setting` and
-  `GET /communications/inbox` answer the caller's own only. For someone else, ask them (or have them share a
-  screenshot) of their bell and of **Inbox settings** (settings icon in the bell, or User settings > Inbox).
+- You **can** read the rules, their state and scope (`communications/inbox_rule`, `.../source`), an emission's dry
+  run on a saved rule, and the organization's announcements (`communications/notification/manage`, `.../notification`).
+- You **cannot** read, from here: any inbox or Inbox settings (the
+  API answers the caller's own only, and they have no tool), the categories, channel
+  capabilities, a notification's deliveries, delivery destinations and their history
+  or the Slack installation. Each is
+  `needs CLI`: ask the user to check it in the dashboard (Inbox settings: settings icon in the bell, or User
+  settings > Inbox; Platform Settings > Communications for destinations and deliveries) or share a screenshot.
 - Delivery counts are counts (`recipients`, `rejected`): the service never answers who exactly received
   something.
 
 ## Step 0 — Pin down the case
 
-Ask with `AskUserQuestion` if missing: which notification (rule id or what it was about, or "an
-announcement"), who expected it, which resource (application, namespace, account) and roughly when. Then find the
-rule: `GET /communications/inbox_rule` and match by `document.category.label` or id. For an announcement go to
-"Announcements" below.
+Ask the user if missing: which notification (rule id or what it was about, or "an announcement"), who expected
+it, which resource (application, namespace, account) and roughly when. Then find the rule:
+`np_list {entity: "communications/inbox_rule"}` and match by `document.category.label` or id. For an announcement
+go to "Announcements" below.
 
 ## Gate 1 — Did the rule fire?
 
 - **Invoked rule**: the pipeline's emission response is the record. `emitted: []` means nobody was left (keep
   going with gates 3-5); a `4xx` means nothing was sent (see the table at the end). Reproduce with
-  `?dry_run=true` and the same body: it answers `would_emit`, `rejected` and `unreached[].reason` without writing.
+  `np_create {entity: "communications/inbox_rule/emission", id, filters: {dry_run: "true"}, body}` and the same
+  body: it answers `would_emit`, `rejected` and `unreached[].reason` without writing (confirmation not needed).
 - **Rule riding an entity** (`source` is a name): the entity must have reached a status the rule's
   `when.conditions` name, and that status must be in the source's `delivered_statuses`
-  (`GET /communications/inbox_rule/source`). Check the entity itself (`/np-investigation-diagnostic` or
-  `/np-api fetch-api "/deployment/<id>"`). These rules cannot be dry-run.
+  (`np_list {entity: "communications/inbox_rule/source"}`). Check the entity itself (`np-investigation-diagnostic`,
+  or `np_read {entity: "deployment", id}`). These rules cannot be dry-run.
 - **Stale rule**: it fires only after the entity rested in `when_status` for `after`, and only for entities that
   started resting within `within`.
 - **Delay or batch**: a `202 { deferred }` or a rule with `behaviors` delivers later, possibly merged into one
@@ -46,7 +50,7 @@ From the rule row:
 
 | Check | Cause when it fails |
 |-------|---------------------|
-| Built-in: `organization_state.enabled: false` | The organization deactivated it. Turn it back on with `PUT .../<id>/organization_state` `{ "enabled": true }` (confirm first). |
+| Built-in: `organization_state.enabled: false` | The organization deactivated it. Turn it back on with `np_update {entity: "communications/inbox_rule/organization_state", id, body: {enabled: true}}` (confirm first; goes through only if the token allows it). |
 | Built-in: `organization_state.customized: true` | An edited copy runs instead: read the organization's row with the same id (the one with your `organization_id`) and check gates 1-3 against it. |
 | Custom: `status: deprecated` | Deactivated; emissions answer `404`. |
 | `document.visible_to` does not contain the resource's NRN | Out of scope: emissions answer `404`, entity events under other resources are ignored. |
@@ -82,7 +86,7 @@ check the person's roles in the dashboard.
 Resolution per rule (its category id) and resource: walk the notification's NRN from the most specific resource
 to the organization root; at each level a setting for that rule beats the person's "all rules" setting
 (`*`, the **Mute everything from this resource** switch); the first one found decides. With nothing set,
-`category.default_mode` applies.
+`category.default_mode` applies (read it from the rule's `document.category`).
 
 - `default_mode: off` rules reach nobody until people opt in. Built-in rules off by default: **Deployment
   started**, **Deployment finished**, **Build finished**, **Scope ready**, **Service action finished**.
@@ -90,20 +94,18 @@ to the organization root; at each level a setting for that rule beats the person
   `unreached[].reason: preferences`.
 - `category.configurable: false` rules ignore Inbox settings entirely.
 - Settings apply to **new** notifications only; changing them never adds or removes what is already in the inbox.
-- The caller can read their own settings: `/np-api fetch-api "/communications/inbox_setting"` →
-  `{ results: [{ id, nrn, category, channel, mode, source, created_at, updated_at }] }`. `channel` is `inbox` (the
-  bell) or `email`; read only the channel in question. `source: seed` means nullplatform suggested it from the
-  person's activity (for example following the applications they deploy most) and they never changed it;
-  `source: user` means they set it. For anyone else, ask them to check Inbox settings: the Default tab and every
-  customized resource above the one in question.
-- Category defaults (`default_mode`, and `channels.email.default_mode` for email) for every rule:
-  `/np-api fetch-api "/communications/category"`.
+- Settings are rows `{ id, nrn, category, channel, mode, source, created_at, updated_at }`. `channel` is `inbox`
+  (the bell) or `email`. `source: seed` means nullplatform suggested it from the person's activity (for example
+  following the applications they deploy most) and they never changed it; `source: user` means they set it. Reading
+  them is not reachable from this server (no tool does it) and the API answers only the caller's own
+  anyway: ask the person to check Inbox settings, the Default tab and every customized resource above the one in
+  question.
 
 ## Gate 6 — Slack and email
 
 The bell is always the first channel. Slack and email are extra, and each is enabled per nullplatform
-installation: `/np-api fetch-api "/communications/delivery/capabilities"` → `{ channels: ["inbox", ...] }`. A channel
-missing there is off for everyone, whatever the settings say.
+installation (the delivery capabilities list the enabled `channels`; not reachable here, ask the user). A
+channel missing there is off for everyone, whatever the settings say.
 
 They work differently:
 
@@ -116,18 +118,18 @@ They work differently:
   and each person turns it on or off in their Inbox settings (rows with `channel: "email"`). Announcements are never
   emailed.
 
-Reads:
+None of the reads below is reachable from this server (`needs CLI`): this is what the user can look at in the
+dashboard or call themselves.
 
-- A notification's deliveries: `/np-api fetch-api "/communications/notification/<notification-id>/delivery"`.
-  The id comes from the emission response (`emitted[].id`) or from the person's inbox. Lists are newest first, at
-  most 50 per page: `paging: { next_cursor }`, pass it back as `?cursor=` until it is `null`.
-- Delivery destinations: `/np-api fetch-api "/communications/delivery_destination?nrn=<nrn>"` lists the ones at
-  that NRN **or below it**, not above. To find what posts for an application, query its NRN **and each ancestor up
-  to `organization=<id>`** (or query the organization root, which lists them all). Destination ids are UUIDs. One
-  destination's history: `/np-api fetch-api "/communications/delivery_destination/<id>/delivery"`.
-- Slack installation: `/np-api fetch-api "/communications/slack/status?nrn=<nrn>"`.
-- Post a sample to a destination's channel (writes no delivery, confirm first):
-  `${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --data '{}' "/communications/delivery_destination/<id>/test"` →
+- A notification's deliveries, by notification id. The id comes from the
+  emission response (`emitted[].id`) or from the person's inbox. Lists are newest first, at most 50 per page:
+  `paging: { next_cursor }` points to the next page until it is `null`.
+- Delivery destinations, by NRN: the list for an NRN has the ones at that NRN **or
+  below it**, not above. To find what posts for an application, query its NRN **and each ancestor up to
+  `organization=<id>`** (or query the organization root, which lists them all). Destination ids are UUIDs. Each
+  destination also has its own delivery history.
+- The Slack installation status, by NRN.
+- Post a sample to a destination's channel (a test send, writes no delivery): it answers
   `{ ok }` or `{ ok: false, error: { code, message } }`.
 
 Each delivery row has `status`, `skip_reason` and `last_error`. **No row at all** for a person's email means email
@@ -157,7 +159,7 @@ Communications, and each person's Inbox settings); this skill reads them.
 
 | Symptom | Check |
 |---------|-------|
-| Nobody sees it | `GET /communications/notification/<id>`: `status: closed`, `publish_at` still in the future, or `expires_at` already passed. |
+| Nobody sees it | `np_read {entity: "communications/notification", id}`: `status: closed`, `publish_at` still in the future, or `expires_at` already passed. |
 | Some people do not see it | `audience.grants`: they hold none of those roles. Role and resource are matched on the same grant. |
 | A banner shows to fewer people than the bell | A banner's `surfaces[].nrn` narrows who: only people whose role sits on that resource, above or below it. The bell half is not narrowed. |
 | A banner is not where they look | `surfaces[].sections` (`development`, `platform_settings`, `insights`). A resource-targeted banner shows only in `development`. |
@@ -180,17 +182,17 @@ they set the rule to **Off** for that resource in Inbox settings; for everyone: 
 | `400` "is not invocable" | emission | The rule rides an entity, not `{ kind: invoked }` | Only invoked rules can be emitted |
 | `400` on `/nrn` | emission | NRN not valid, outside the organization, or (draft emission) outside the draft's `visible_to` | Use `organization=<id>:...` within your org and the rule's scope |
 | `400` `INVALID_NRN` / `403` "belongs to another organization" / `422` "can only be scoped to organization=<id>" | announcement | The announcement's `nrn` is not valid, is another organization's, or is deeper than the root | Leave `nrn` out: announcements live at the organization root |
-| `400` "a draft only runs as a dry run..." | `POST /inbox_rule/emission` | Draft emission without `?dry_run=true` or `deliver_to: "me"` | Add one of them; save the rule to emit for real |
-| `400` with located `errors` | rule create/update | Definition refused (id format, forbidden keyword, cap reached, unknown field or status) | Run `POST /validate` and fix each `path` |
-| `409` "This notification type is active" (`detail`: deactivate it first) | `DELETE /<id>/permanent` | Rule still active | `DELETE /<id>` first |
-| `409` "...customization of a default" | `DELETE /<id>` on an edited built-in | Edits are reset, not deactivated | `DELETE /<id>/customization`, or `organization_state` to turn it off |
-| `403` `{ statusCode, error: "Root tokens are not valid from public api" }` | any | The public API gateway refuses root (nullplatform-internal) identities | Use an API key or login of the customer's organization (`NP_API_KEY`) |
+| `400` "a draft only runs as a dry run..." | draft emission (not reachable here) | Draft emission without `dry_run` or `deliver_to: "me"` | Add one of them; save the rule to emit for real |
+| `400` with located `errors` | rule create/update | Definition refused (id format, forbidden keyword, cap reached, unknown field or status) | Run `communications/inbox_rule/validate` and fix each `path` |
+| `409` "This notification type is active" (`detail`: deactivate it first) | `permanent` delete | Rule still active | `np_delete {entity: "communications/inbox_rule", id}` first |
+| `409` "...customization of a default" | deactivate on an edited built-in | Edits are reset, not deactivated | `np_delete {entity: "communications/inbox_rule/customization", id}`, or `organization_state` to turn it off |
+| `403` `{ statusCode, error: "Root tokens are not valid from public api" }` | any | The public API gateway refuses root (nullplatform-internal) identities | Use an API key or login of the customer's organization; check `np_auth_status` |
 | `401` `{ message: "You're not authorized to perform this operation." }` | any | The role lacks the action on that NRN (the body does not say which), or the token failed verification | Find the action in the SKILL.md permissions table and grant it; if the role has it, get a fresh token |
 | `401` `{ message: "The token has expired" }` | any | Expired token | Get a fresh token |
-| `403` | `PUT`/`DELETE` on a built-in rule | Built-in rules are read-only | Edit it (POST with its id) or turn it off with `organization_state` |
+| `403` | update/deactivate on a built-in rule | Built-in rules are read-only | Edit it (create with its id) or turn it off with `organization_state` |
 | `403` | announcement | `audience.organizations` names another organization | Leave `organizations` out |
 | `404` | emission | Rule unknown, deactivated, or out of scope for the `nrn` | Check gate 2 |
 | `409` | emission | `context.id` already emitted for another resource | Distinct id per resource; do not retry |
-| `409` | rule create | The id already exists (another write won, or you already edited that built-in) | Read it and `PUT /<id>` instead (for an edited built-in that updates your edit) |
-| `422` `CATEGORY_DISABLED` | `POST /communications/notification` with a built-in rule's category | The organization turned that built-in rule off | Turn it back on, or use another category |
-| `422` (incl. `UNSUPPORTED_CHANNEL`) | `PUT /inbox_setting` (seen in a person's report; this skill does not write settings) | Unknown or non-configurable category, `all` not allowed, NRN outside the org, 500 settings reached, or a channel that is not personal (only `inbox` and `email`) | Pick a configurable rule; use Everything only where `allows_all`; Slack is set with delivery destinations |
+| `409` | rule create | The id already exists (another write won, or you already edited that built-in) | Read it and update it instead (for an edited built-in that updates your edit) |
+| `422` `CATEGORY_DISABLED` | create a notification with a built-in rule's category | The organization turned that built-in rule off | Turn it back on, or use another category |
+| `422` (incl. `UNSUPPORTED_CHANNEL`) | saving Inbox settings (seen in a person's report; this skill does not write settings) | Unknown or non-configurable category, `all` not allowed, NRN outside the org, 500 settings reached, or a channel that is not personal (only `inbox` and `email`) | Pick a configurable rule; use Everything only where `allows_all`; Slack is set with delivery destinations |

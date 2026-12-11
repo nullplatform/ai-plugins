@@ -2,6 +2,8 @@
 
 Source of truth for what is and isn't supported by the `np` CLI. Detailed per-resource commands and flags are in `resources/`.
 
+The agent cannot run `np`: every command below is something the user runs. The agent returns the command text, or answers the read with the API tools (`np_list`, `np_read`).
+
 ## Resource Reference
 
 | Resource | Commands | Reference |
@@ -24,6 +26,8 @@ Source of truth for what is and isn't supported by the `np` CLI. Detailed per-re
 **241 commands across 30 resources** (discovered from np CLI v2.4.2).
 
 ## Installation
+
+Guidance for the user; the agent cannot install anything.
 
 ### Linux / macOS
 
@@ -110,41 +114,41 @@ Resources map to API path segments. Actions map to HTTP methods:
 
 ## Unsupported Operations
 
-These operations have no `np` CLI equivalent. Explain the limitation and provide the API/cURL alternative when asked. Resource-specific unsupported operations are also listed in each resource file.
+These operations have no `np` CLI equivalent. Explain the limitation and give the MCP tool call when asked. Resource-specific unsupported operations are also listed in each resource file. Reads among them the agent can answer itself with `np_list` / `np_read` (e.g. `notification list` → `np_list {entity: "notification"}`); `np_describe {entity}` gives the exact parameters and body of the rest.
 
 | Operation | Notes |
 |-----------|-------|
-| `action-context generate` | Use API instead |
-| `application delete` | Use `DELETE /application/:id` |
-| `approval approve` | Use `POST /approval/approve` |
-| `approval deny` | Use `POST /approval/deny` |
-| `asset patch` | Use `PATCH /asset/:id` |
-| `asset replace` | Use `PUT /asset/:id` |
-| `asset update` | Use `PUT /asset/:id` |
-| `user grant bulk` | Use `POST /user/:id/grant` |
-| `user grant list` | Use API instead |
-| `user grant update` | Use API instead |
-| `authz user-role list` | Use API instead |
-| `metadata specification create` | Use API instead |
-| `metadata specification delete` | Use API instead |
-| `metadata specification list` | Use API instead |
-| `metadata specification patch` | Use API instead |
-| `metadata specification read` | Use API instead |
-| `metadata specification update` | Use API instead |
-| `metadata update` | Use `PATCH /metadata/:entity/:id` |
-| `namespace delete` | Use `DELETE /namespace/:id` |
-| `notification list` | Use `GET /notification` |
-| `notification read` | Use `GET /notification/:id` |
-| `notification resend` | Use `POST /notification/resend` |
-| `organization patch` | Use `PATCH /organization/:id` |
-| `parameter patch` | Use `PATCH /parameter/:id` |
-| `parameter value compare` | Use API instead |
+| `action-context generate` | Use `np_create {entity: "action_context", body}` |
+| `application delete` | No CLI command and no MCP tool: do it from the nullplatform UI |
+| `approval approve` | Use `np_create {entity: "approval/approve", id, filters: {token}, body}` (`token` comes in the approval notification) |
+| `approval deny` | Use `np_create {entity: "approval/deny", id, filters: {token}, body}` (`token` comes in the approval notification) |
+| `asset patch` | Use `np_patch {entity: "asset", id, body}` |
+| `asset replace` | Use `np_patch {entity: "asset", id, body}`: it merges (an asset has no replace operation) |
+| `asset update` | Use `np_patch {entity: "asset", id, body}`: it merges (an asset has no replace operation) |
+| `user grant bulk` | Use `np_create {entity: "user/grant", id, body}` |
+| `user grant list` | Use `np_list {entity: "user/grant", params: {id}}` |
+| `user grant update` | Use `np_update {entity: "user/grant", id, body}` (it replaces all the user's grants) |
+| `authz user-role list` | Use `np_list {entity: "authz/user_role", filters: {user_id, nrn}}` |
+| `metadata specification create` | Use `np_create {entity: "metadata/metadata_specification", body}` |
+| `metadata specification delete` | Use `np_delete {entity: "metadata/metadata_specification", id}` |
+| `metadata specification list` | Use `np_list {entity: "metadata/metadata_specification", filters}` |
+| `metadata specification patch` | Use `np_patch {entity: "metadata/metadata_specification", id, body}` |
+| `metadata specification read` | Use `np_read {entity: "metadata/metadata_specification", id}` |
+| `metadata specification update` | Use `np_patch {entity: "metadata/metadata_specification", id, body}`: it merges (a metadata specification has no replace operation) |
+| `metadata update` | Use `np_patch {entity: "metadata", params: {entity, id}, body}` |
+| `namespace delete` | Use `np_delete {entity: "namespace", id}` |
+| `notification list` | Use `np_list {entity: "notification"}` |
+| `notification read` | Use `np_read {entity: "notification", id}` |
+| `notification resend` | Use `np_create {entity: "notification/resend", id, body}` |
+| `organization patch` | Use `np_patch {entity: "organization", id, body}` |
+| `parameter patch` | Use `np_patch {entity: "parameter", id, body}` |
+| `parameter value compare` | Use `np_read {entity: "parameter/value/compare", params: {parameterId, sourceValueId, targetValueId}}` |
 
 ## Gotchas
 
-- **Comma-separated filter limits**: flags like `--namespace_id`, `--account_id`, and `--application_id` accept up to 10 comma-separated values. Exceeding this silently truncates — no error or warning. Batch in chunks of 10.
-- **Authentication variable**: Both the `np` CLI and the skill's scripts read `NULLPLATFORM_API_KEY` as the primary variable. `NP_API_KEY` and `NP_TOKEN` are supported as fallbacks. When generating scripts for users, always use `NULLPLATFORM_API_KEY`.
-- **Flags are resource-specific**: do not assume a flag from one resource works in another. Check the resource file or run `np <resource> <action> --help`.
+- **Comma-separated filter limits**: flags like `--namespace_id`, `--account_id`, and `--application_id` accept up to 10 comma-separated values. Exceeding this silently truncates — no error or warning. Batch in chunks of 10. The same limit applies to the `filters` of `np_list`.
+- **Authentication variable**: the `np` CLI reads `NULLPLATFORM_API_KEY` as the primary variable. `NP_API_KEY` and `NP_TOKEN` are supported as fallbacks. When generating scripts for users, always use `NULLPLATFORM_API_KEY`.
+- **Flags are resource-specific**: do not assume a flag from one resource works in another. Check the resource file. Flags missing from it cannot be confirmed here (`needs CLI: np <resource> <action> --help`): tell the user to run that.
 
 ## Efficient Search Strategies
 
@@ -164,9 +168,9 @@ np link list \
   --format json
 ```
 
-This returns all links across all namespaces and applications in the account in one request. Group the results by `entity_nrn` to identify which application each link belongs to.
+For the agent's own read: `np_list {entity: "link", filters: {nrn: "organization=<org_id>:account=<account_id>", show_descendants: true, limit: 200}}`. This returns all links across all namespaces and applications in the account in one request. Group the results by `entity_nrn` to identify which application each link belongs to.
 
-> This strategy works with any command that supports `--nrn` and `--show_descendants` (e.g., `link list`, `deployment list`).
+> This strategy works with any command that supports `--nrn` and `--show_descendants`. Check first: in the public API, `deployment` list has no `nrn` filter (it takes `application_id` / `scope_id`), so `np_list {entity: "deployment"}` cannot use it even where the CLI resource file shows `--nrn`.
 
 ## Dynamic OpenAPI Commands
 
@@ -184,4 +188,4 @@ The CLI dynamically generates additional commands from OpenAPI specs embedded in
 - `services-api.yml` — service management
 - `users.yml` — user management
 
-For dynamic commands, the user can run `np --help` or `np <resource> --help` to discover available subcommands.
+For dynamic commands, the user can run `np --help` or `np <resource> --help` to discover available subcommands (`needs CLI`: the agent cannot). Meanwhile `np_describe {query}` shows whether the API has the operation.

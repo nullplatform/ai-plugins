@@ -7,7 +7,8 @@ verified, and the gotchas behind them.
 
 #### Inventory: which scopes and services exist
 
-Two public docs pages, read as raw markdown (no auth, ~1–3k tokens each):
+Two public docs pages, raw markdown (no auth, ~1–3k tokens each). `needs CLI: curl` — this server
+has no tool that fetches a URL. Ask the user to run these and paste the table under "Samples":
 
 ```bash
 # Services: one row per service (a repo with a server and a DB is two rows)
@@ -16,9 +17,7 @@ curl -fsSL https://docs.nullplatform.com/docs/services/sample-services.md    # p
 curl -fsSL https://docs.nullplatform.com/docs/agent-backed-scopes/sample-scopes.md # page "Sample scopes", table under "Samples"
 ```
 
-Use the raw `.md` URLs — not the HTML pages and not `WebFetch`, which costs ~10× more and
-returns a summary that can drop rows. **Read the table instead of crawling repos**: it already
-carries what a choice needs, so clone only the repo that was picked. Then:
+**Read the table instead of crawling repos**: it already carries what a choice needs. Then:
 
 - **Services** ("Sample services" — working examples to adopt or start from, not the limit of
   what runs): columns `Service | Slug | Category | Subcategory | Repository`, read from each
@@ -42,8 +41,8 @@ carries what a choice needs, so clone only the repo that was picked. Then:
 - An entry not in the wiring table exists, but its requirements module and selector are
   unverified: read them from the repo at its resolved tag (notes 3–6) and confirm with the
   user. Never guess.
-- If a fetch fails, or a page lacks its table or section, stop and tell the user. Do not fall
-  back to the wiring table as an inventory.
+- If the user cannot provide the pages, or a page lacks its table or section, stop and tell the
+  user. Do not fall back to the wiring table as an inventory.
 
 Both pages are kept up to date by a daily sync in `nullplatform/docsite` that opens a reviewed
 PR: it takes the public `services-*` / `scopes-*` repos **with a release**, skips those whose
@@ -124,9 +123,12 @@ code the worker runs belong to one release.
 `common.tfvars`. An upgrade is a reviewed change to that file, not drift picked up by an unrelated
 plan.
 
+`needs CLI: resolve-worker-package.sh` (reads the image's env from the registry and checks the
+spec in git at that tag). This server can run neither. Ask the user to run it and paste the
+`packages` entry it prints:
+
 ```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-infrastructure-wizard/scripts/resolve-worker-package.sh \
-  <catalog_slug> <worker image> --git-repo <repo> --service-path <service_path>
+resolve-worker-package.sh <catalog_slug> <worker image> --git-repo <repo> --service-path <service_path>
 ```
 
 The script prints the `packages` entry and fails when the image has no worker env or the spec does
@@ -159,7 +161,7 @@ These are a snapshot to recognise a wrong value, not defaults: re-run the script
 fails on the first action, not at apply.
 
 `common.tfvars` then carries, next to the toggles, one entry per packaged slug exactly as the script
-printed it:
+printed it (the agent can return this content for the user to save):
 
 ```hcl
 packages = {
@@ -212,7 +214,8 @@ A hand-copied ref fails two ways: it no longer exists (the `1.0.0` this table on
 S3 Bucket never existed in the repo — `git clone --branch` simply fails), or it predates the
 package model and hands you a legacy implementation with no `Dockerfile`.
 
-So resolve the latest release at the moment of use:
+So resolve the latest release at the moment of use. `needs CLI: git` — this server cannot list a
+repo's tags. Ask the user to run this and paste the result:
 
 ```bash
 REF=$(git ls-remote --tags https://github.com/nullplatform/$REPO \
@@ -255,7 +258,10 @@ was genuinely `requeriments` for months, then upstream renamed it to `requiremen
 (`nullplatform/parameters-provider` commit `a4e4345`, 2026-07-27). Any setup that pinned
 `?ref=main` and hardcoded the old path broke at `tofu init` the moment that landed. A setup pinned to
 a tag or SHA still needs the old spelling. Never copy one of these paths from an existing setup
-without checking it:
+without checking it.
+
+`needs CLI: gh` (GitHub API). This server cannot list a repo's contents. Ask the user to run
+this and paste the names, or to confirm the path in the repo:
 
 ```bash
 gh api "repos/<org>/<repo>/contents/<service_path>/specs?ref=<ref>" --jq '.[].name'
@@ -276,7 +282,8 @@ GCP roles straight to the agent's Kubernetes ServiceAccount (note 11).
 **The role-name override is not named consistently across repos**: `scopes` (Containers / `k8s`) calls
 it `permissions_role_name`, while `scopes-lambda`, `scopes-static-files` and `services-s-3` call it
 `role_name`. Passing the wrong one is a hard `tofu` "Unsupported argument" error. Read the module's
-`variables.tf` before generating an override.
+`variables.tf` before generating an override (`needs CLI: git/gh` to read the repo; ask the user
+for the file's content).
 
 The `parameters-provider` `iam_role` object requires **both** `enable` and `name` — passing
 `{ enable = false }` alone fails validation with `attribute "name" is required`:
@@ -302,7 +309,8 @@ The selector is the key the scope's workflow looks up in the `aws-iam-configurat
 config at runtime, and it varies by repo and ref: older applied setups publish `k8s` for the
 Containers scope. On `scopes` from `v1.18.0` the workflow reads `CONTAINERS_ASSUME_ROLE_SELECTOR`,
 default `containers` (`k8s/utils/assume_role_step`). Read the workflow at the tag you pin to confirm
-the selector before generating the `identity-access-control` module.
+the selector before generating the `identity-access-control` module (`needs CLI: git/gh` to read
+the repo; ask the user for the workflow file).
 
 **The selector is not the spec slug.** The slug is how the platform registers the specification;
 the selector is a default baked into the workflow code. They differ in most repos (verified at the

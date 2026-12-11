@@ -1,11 +1,19 @@
 # Search & Query Dialect
 
-Two surfaces share one dialect:
+Two surfaces share one dialect in the catalog API:
 
 - `GET /instances/:slug` — typed list query (filters, sort, facets, `query`)
 - `GET /search` — cross-type search over every specification the caller may list
 
 Both serve from a read index that can trail writes by a moment (reads by id never lag).
+
+**What this server covers.** Only `np_kb_read` reaches the catalog, and it has no filter
+dialect: `np_kb_read {op: "search", query, limit?}` is the cross-type search (ranked hits with
+`owner`, `kind`, `ref`, `score`, snippets), and `np_kb_read {op: "list", view?, kind?, namespace?,
+application_id?, query?, limit?}` is the list. Filters with operators, sort, offset paging,
+facets, `include`/`exclude`, `tenant_id` and spec-prefixed field filters have no equivalent:
+needs CLI: catalog API. The dialect below is kept so you can read a user's query, draft one,
+or explain a spec's `index` flags.
 
 ## Filters
 
@@ -24,9 +32,7 @@ Both serve from a read index that can trail writes by a moment (reads by id neve
 | `ends_with` / `ends_with_cs` | suffix | text |
 | `is_null` | `field:is_null=true\|false` — presence check | any |
 
-```bash
-catalog-api.sh GET '/instances/service?status=active,degraded&replicas:gte=3&service_name:contains=bill'
-```
+Example query string: `/instances/service?status=active,degraded&replicas:gte=3&service_name:contains=bill`
 
 - Comma always splits into an `IN` list — a literal comma inside a value is
   inexpressible (known gap). `true`/`false`/numerics are coerced.
@@ -39,7 +45,8 @@ catalog-api.sh GET '/instances/service?status=active,degraded&replicas:gte=3&ser
 
 `?query=<term>` (alias `q`) is a **case-insensitive substring match** over the
 instance's summary — the concatenation of all fields indexed `fulltext` (so
-`query=bill` matches `billing-batch`). Combine freely with filters.
+`query=bill` matches `billing-batch`). Combine freely with filters. On `np_kb_read list`,
+`query` is the closest thing; `np_kb_read search` ranks instead of substring-matching.
 
 ## Sort
 
@@ -56,21 +63,18 @@ Responses carry `{ paging: { offset, limit }, results }` and NO total; iterate u
 
 ## Sparse fieldsets: `include` / `exclude`
 
-Trim response payloads to the fields you need — one of the two, not both:
-
-```bash
-catalog-api.sh GET '/instances/service?include=service_name,status,annotations.team'
-catalog-api.sh GET '/instances/service/<id>?exclude=raw_config'
-```
+Trim response payloads to the fields you need — one of the two, not both. Examples:
+`/instances/service?include=service_name,status,annotations.team`,
+`/instances/service/<id>?exclude=raw_config`.
 
 They also work on every FIXED-schema read surface — and that is where they save the
 most: every specification row embeds a full JSON Schema, which you rarely need.
 
-```bash
-catalog-api.sh GET '/specifications?include=name,slug'        # catalog inventory, no schemas
-catalog-api.sh GET '/specifications/<id>?exclude=schema'      # spec metadata without the schema
-catalog-api.sh GET '/specifications/<id>/events?include=action,url'
-catalog-api.sh GET '/actions/<slug>/<id>/history?include=action,status'
+```
+/specifications?include=name,slug            catalog inventory, no schemas
+/specifications/<id>?exclude=schema          spec metadata without the schema
+/specifications/<id>/events?include=action,url
+/actions/<slug>/<id>/history?include=action,status
 ```
 
 - Selectors are comma-separated **dot-paths on aliases** — the same dialect filters
@@ -86,7 +90,7 @@ catalog-api.sh GET '/actions/<slug>/<id>/history?include=action,status'
 - **Spell the params exactly.** On `/instances` a mistyped param becomes a filter and
   400s, but on the fixed-schema routes an unknown query param (`excludes=`, `inclde=`)
   is currently **silently ignored** and the full payload comes back — a response that
-  looks honest but ignored your selector. If a response is unexpectedly wide, check
+  looks honest but ignored the selector. If a response is unexpectedly wide, check
   the spelling before anything else.
 
 ## Facets
@@ -107,13 +111,13 @@ Request value-count aggregations with `?facets=status,annotations.team`:
   `?facet:status=active` or with an operator `?facet:price:gte=100`. The facet must
   also be in `facets=` and the field must be filter-indexed.
 
+`np_kb_read list {view: "hierarchy"}` returns kind counts: the only aggregate available here.
+
 ## Cross-type `/search`
 
-```bash
-catalog-api.sh GET '/search?query=billing&limit=20'
-catalog-api.sh GET '/search?type=service,incident&query=payments'
-catalog-api.sh GET '/search?service.status=active'
-```
+Examples: `/search?query=billing&limit=20`, `/search?type=service,incident&query=payments`,
+`/search?service.status=active`. Here: `np_kb_read {op: "search", query: "billing", limit: 20}`
+(no `type` or field filters).
 
 - `type` (or `slug`): comma list restricting which specifications are searched;
   omitted = all the caller can list.
@@ -134,4 +138,4 @@ prose stored in `index: ["semantic"]` fields, and adds `score` + `matches[]` to 
 result. `POST /search` accepts the identical query object as a body. Both are covered
 in `semantic-retrieval.md` — read it before reaching for `sort=relevance`, because a
 prose field indexed `fulltext` produces no chunks and the mode returns nothing for it
-without erroring.
+without erroring. `np_kb_read search` is the ranked mode available here.

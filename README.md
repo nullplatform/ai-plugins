@@ -108,6 +108,12 @@ Navigate, curate, and extend the organizational knowledge base built on the null
 - **np-kb-lore** - Register and consult cross-cutting norms, knowledge, and investigation instructions
 - **np-kb-extend** - Plug an external source into the knowledge base and launch re-analyses
 
+## Before you install: connect the nullplatform MCP server
+
+From version 2.0.0, the skills run on the tools of the [nullplatform MCP server](https://docs.nullplatform.com/docs/mcp-server) (`np_list`, `np_read`, `np_lake_query`, and the rest) instead of shell scripts. Connect the server of your organization to your assistant before you use them: [Connect an AI assistant to nullplatform](https://docs.nullplatform.com/docs/mcp-server) gives your organization's URL and the steps for each assistant.
+
+Without the server connected, a skill stops and tells you to connect it.
+
 ## Installation
 
 ### Kiro CLI
@@ -213,7 +219,8 @@ claude plugin install np-knowledge-base@nullplatform
 ## Requirements
 
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Kiro CLI](https://kiro.dev) installed
-- A Nullplatform account with API access
+- A Nullplatform account
+- The [nullplatform MCP server](https://docs.nullplatform.com/docs/mcp-server) of your organization connected to your assistant
 - For `np-lake` skill: Nullplatform Customer Lake access configured
 
 ## Support

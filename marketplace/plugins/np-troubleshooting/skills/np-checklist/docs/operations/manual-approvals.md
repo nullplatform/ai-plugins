@@ -3,37 +3,39 @@
 Operations on the items a person answers: every `type: manual` item, whatever its `behavior`, `override` included. A
 person approves it, rejects it, or withdraws an answer.
 
-The wire contract is one call, with the caller's token deciding who answered:
+An answer is one operation on one item, with the caller's token deciding who answered. It carries a `status` and, when
+they apply, a `message`, `inputs` and a `reason`: each is explained below.
 
-```
-PATCH /approval/{id}/checklist/items/{itemId}
-{ "status": "passed" | "failed" | "pending", "message"?, "inputs"?, "reason"? }
-```
+**`needs CLI: answering a manual item`.** No tool does it yet, so no call here answers an item: the reviewer answers it in
+the runner of the nullplatform UI. Read the run, and tell the user which item to answer and whether this connection's
+identity could. Everything below is what an answer does.
 
-| Answer | `status` | Script `--decision` |
-|---|---|---|
-| Approve | `passed` | `approve` |
-| Reject | `failed` | `reject` |
-| Withdraw a decided answer | `pending` | `withdraw` |
+| Answer | `status` |
+|---|---|
+| Approve | `passed` |
+| Reject | `failed` |
+| Withdraw a decided answer | `pending` |
 
-- The body carries no actor: the caller's token decides who answered.
-- `message` is the comment. `inputs` are the form values (`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/inputs-and-validations.md`). `reason` is why the
+- The answer carries no actor: the caller's token decides who answered.
+- `message` is the comment. `inputs` are the form values, a JSON object (`docs/concepts/inputs-and-validations.md`). `reason` is why the
   person answers as they do, for the event trail only; it is a string, blank counts as absent, and any other type or a
   very long one answers `422` "The provided item status is not valid".
+- A withdrawal takes no `message` and no `inputs`.
 - A success answers `{ item_id, status, checklist_aggregate_status, checklist_resolved }`. With external validations the
   `status` is `validating`.
 - Only manual items take a person's answer. A condition, an external item or a group does not.
-- Who may answer is decided by the item's validations (`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/inputs-and-validations.md`, "Who answers a manual
-  item"). Before sending anything, ask the run read.
+- Who may answer is decided by the item's validations (`docs/concepts/inputs-and-validations.md`, "Who answers a manual
+  item"). Before anyone answers, ask the run read.
 
 ## Can I answer?
 
 Read the run with your own token. Each pending manual item carries `actionable_by_me`, per reader:
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/get_run.sh --approval-id 1001 \
-  | jq '.items[] | select(.actionable_by_me) | {id, title}'
-```
+`np_list {entity: "approval/checklist", params: {id: 1001}}`; from the result, take the `id` and `title` of every entry of
+`items[]` whose `actionable_by_me` is `true`.
+
+Read through this server, the reader is the identity behind this connection (`np_auth_status` says which). When the person
+who will answer is someone else, the value is not theirs: they read the run with their own token.
 
 `actionable_by_me` says whether the item's validations that read the actor let THIS reader answer it, approving or
 rejecting, judged as the write judges them:
@@ -51,36 +53,25 @@ pending external item, for every reader: an external's status is reported by its
 
 ### The approvals list does not answer per reader
 
-Each row of `GET /approval` and `GET /approval/{id}` carries `checklist.items_summary.first_pending_actionable_by_me`.
+Each row of the approvals list (`np_list {entity: "approval"}`) and the read of one request
+(`np_read {entity: "approval", id}`) carries `checklist.items_summary.first_pending_actionable_by_me`.
 There it is computed for the requester, not for the reader: it names the first pending manual or external item, the same
 for everyone. It says which requests wait on a person, not whether you can answer:
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/list_runs.sh \
-  --nrn "organization=1:account=2:namespace=3" \
-  --status pending \
-  | jq '.results[] | select(.checklist.items_summary.first_pending_actionable_by_me) | {
-      approval_request_id: .id,
-      item: .checklist.items_summary.first_pending_actionable_by_me,
-      entity: .entity_name,
-      action: .entity_action
-    }'
-```
+`np_list {entity: "approval", filters: {nrn: "organization=1:account=2:namespace=3", status: "pending"}}`; from the result,
+keep the rows whose `checklist.items_summary.first_pending_actionable_by_me` is set, and take from each the request's `id`,
+that item, `entity_name` and `entity_action`.
 
 For each request it names, call the run read as the reader to learn whether they can answer.
 
 ## Approve
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/manual_approve_item.sh \
-  --approval-id 1001 \
-  --item-id security_signoff \
-  --decision approve \
-  --message "Threat model reviewed, no auth surface changes."
-```
+`needs CLI: answering a manual item` — no tool does it yet: the reviewer approves `security_signoff` in the runner of the
+nullplatform UI. An approve is the status `passed`, with the reviewer's comment as its `message` ("Threat model reviewed,
+no auth surface changes.").
 
-What the call does, in order. The first refusal wins:
-1. The body is checked (`status` present, `reason` a string): `422` "The provided item status is not valid".
+What an answer goes through, in order. The first refusal wins:
+1. The answer is checked (`status` present, `reason` a string): `422` "The provided item status is not valid".
 2. The token must be a valid user token: `401` otherwise.
 3. The caller needs to read the request: `403` "Insufficient permission" otherwise.
 4. The request needs a checklist run: `404` "Checklist run not found" otherwise.
@@ -91,58 +82,44 @@ What the call does, in order. The first refusal wins:
    on a group run that cannot resolve it.
 9. The status must be a move the item allows: `passed` or `failed` on a `skipped`, `cancelled` or `timed_out` item is
    refused. An item still `validating` takes none either.
-10. The comment, the form and the validations run (`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/inputs-and-validations.md`, "Validations"). Any failure
+10. The comment, the form and the validations run (`docs/concepts/inputs-and-validations.md`, "Validations"). Any failure
    is a `422` and nothing is written.
 11. The answer is written: status, `message`, `inputs`, and who answered (`resolved_by`). The run is aggregated again and
    may resolve.
 
 When the run resolves `approve`, what starts the approved action is `execution.on_approval` on the run read. When the
-action sets an execute window, it starts then. Both are in `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/request-lifecycle.md`.
+action sets an execute window, it starts then. Both are in `docs/operations/request-lifecycle.md`.
 
-An answer can be corrected while the run is open with another PATCH on the same item. Each correction is recorded in the
+An answer can be corrected while the run is open with another answer on the same item. Each correction is recorded in the
 event trail with the answer it replaced. A `retry` on a manual item answers `400` "The item is not in a retryable state": a manual
-answer is corrected or withdrawn with the PATCH, never retried.
+answer is corrected or withdrawn with another answer, never retried.
 
 ## Reject
 
-Same call, `--decision reject`:
+The same operation, with the status `failed` and the reviewer's comment as its `message` ("Auth changes require a full
+pentest first.").
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/manual_approve_item.sh \
-  --approval-id 1001 \
-  --item-id security_signoff \
-  --decision reject \
-  --message "Auth changes require a full pentest first."
-```
-
-- A reject runs only the validations that read the actor, and the rules see empty `inputs`. It needs no `--inputs`.
+- A reject runs only the validations that read the actor, and the rules see empty `inputs`. It needs no `inputs`.
 - On a `gate` item, a reject that leaves no way for the run to approve resolves the run `fail` at once, and nobody can
   withdraw it afterwards. If an `override` can still approve, the run waits in `pending_override`. What a failed run does
-  to the request is the action's `on_checklist_fail` (`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/modes.md`): with `deny`, one reader's rejection
+  to the request is the action's `on_checklist_fail` (`docs/concepts/modes.md`): with `deny`, one reader's rejection
   denies the request.
 - On an `informational` item, a reject is recorded and changes no outcome.
 - If an external validation reads the actor, the item goes `validating` and lands `failed` only when they pass.
 
 ## Withdraw
 
-Take back a decided answer while the run is open:
-
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/manual_approve_item.sh \
-  --approval-id 1001 \
-  --item-id security_signoff \
-  --decision withdraw \
-  --reason "Approved the wrong request."
-```
+Take back a decided answer while the run is open. The same operation, with the status `pending` and a `reason`
+("Approved the wrong request.").
 
 - It sends `status: pending` to a `passed` or `failed` manual item. Sent to anything else it is `403`, title "A person
   answers manual items with passed or failed, or withdraws a decided answer with pending".
 - The rules that read the actor decide who may withdraw. For the person who gave the answer, they are replayed on that
   answer and can fail; anyone else is judged as for a reject. An external validation that reads the actor lets only the person who gave the answer withdraw it
-  (`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/inputs-and-validations.md`, "Validations").
+  (`docs/concepts/inputs-and-validations.md`, "Validations").
 - The item returns to `pending`, with its `message` and `resolved_by` cleared. Items that waited on the answer are
   decided again.
-- No comment and no form are asked. `--reason` goes to the event trail.
+- No comment and no form are asked. `reason` goes to the event trail.
 - Once the run resolves, a withdrawal answers `400` "Approval is no longer pending of reply".
 
 ## Comments
@@ -150,7 +127,7 @@ ${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/manual_approve_item.sh \
 An item with `require_comment: true` needs a non-empty `message` of its own on every approve and every reject. A blank
 one, or one that is not a string, is `422` with `errors: [{ "validation_id": "comment.required", ... }]`, next to any
 other failure of the same call. The previous message does not count and neither does `reason`. A withdrawal needs none.
-Pass `--message` on every approve and reject of such an item.
+Tell the reviewer that every approve and reject of such an item needs a comment.
 
 ## Each child of a fan-out
 
@@ -159,14 +136,13 @@ prints for it in `items[].id`. In a run that covers several specifications (a de
 `s<n>__` prefix: use it as printed, because an id the run does not hold answers `400` "The checklist specification ID is not valid".
 List the children, then answer one:
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/get_run.sh --approval-id 1001 \
-  | jq '.items[] | select(.resource) | {id, resource, status, actionable_by_me}'
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/manual_approve_item.sh --approval-id 1001 --item-id security_signoff__501 --decision approve --message "Reviewed."
-```
+1. `np_list {entity: "approval/checklist", params: {id: 1001}}`; from the result, take `id`, `resource`, `status` and
+   `actionable_by_me` of every entry of `items[]` that has a `resource`.
+2. `needs CLI: answering a manual item` — no tool does it yet: the reviewer answers the child `security_signoff__501` in the
+   runner of the nullplatform UI.
 
 On a deployment group's run the id carries its prefix, `s1__security_signoff__501`.
-`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md` says how a fan-out is built, and `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/modes.md` says how a group's runs are
+`docs/concepts/item-types.md` says how a fan-out is built, and `docs/concepts/modes.md` says how a group's runs are
 composed.
 
 ## Override
@@ -179,17 +155,13 @@ can.
   override can still approve; approving the override then resolves it.
 - When an override carries the approval, the run resolves `final_outcome: approve_with_override`, and the run read's
   `override_metadata` holds `{ item_id, user_id, message, inputs, at }`: who granted it, with what comment and form.
-- `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md` has what an override does to the outcome, and where one may sit.
+- `docs/concepts/item-types.md` has what an override does to the outcome, and where one may sit.
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/manual_approve_item.sh \
-  --approval-id 1001 \
-  --item-id cab_override \
-  --decision approve \
-  --message "P0 incident: hotfix needed by EOD, security re-review queued."
-```
+`needs CLI: answering a manual item` — no tool does it yet: the reviewer grants `cab_override` in the runner of the
+nullplatform UI. Granting it is an approve: the status `passed`, with the comment as its `message` ("P0 incident: hotfix
+needed by EOD, security re-review queued.").
 
-To get past a failed condition or external item, answer an override. Forcing one with this script is
+To get past a failed condition or external item, answer an override. Forcing one by answering it as if it were manual is
 `403` ("A person answers manual items with passed or failed, or withdraws a decided answer with pending"): an external's
 status is reported by its executor.
 
@@ -202,8 +174,8 @@ one, the generic `forbidden`.
 |---|---|---|---|
 | `422` | "The provided item status is not valid" | The body has no `status`, or the `reason` is not a string or is too long | Fix the body |
 | `401` | "Checklist callback token is invalid" | The token is neither a valid callback token nor a valid user token | Log in again |
-| `403` | "Insufficient permission" (`code: "forbidden"`) | The caller cannot read the request, or it does not exist | `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/permissions.md` |
-| `404` | "Checklist run not found" | The request exists and has no checklist run | Check the mode with `GET /approval/{id}` |
+| `403` | "Insufficient permission" (`code: "forbidden"`) | The caller cannot read the request, or it does not exist | `docs/concepts/permissions.md` |
+| `404` | "Checklist run not found" | The request exists and has no checklist run | Check the mode with `np_read {entity: "approval", id}` |
 | `400` | "The checklist specification ID is not valid" | No such item in the run | Take the id from `items[].id` of the run read |
 | `400` | "The requested item state transition is not allowed" | The id is a group, or the item's status takes no answer (`skipped`, `cancelled`, `timed_out`) | Answer a child, or leave it |
 | `400` | "Approval is no longer pending of reply" | The run is resolved, or the item's entry in a group already failed and closed | Nothing to answer. Read the run |
@@ -229,10 +201,10 @@ each title and says "they haven't". Wait for that item, then answer again |
 ## Audit trail
 
 Every answer, correction and withdrawal leaves a record in the event trail: the answer it replaced, the answer it left,
-the actor, and the `reason`. Read them with `list_events.sh` (`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/runs-inspection.md`). Inputs in them are
-redacted as `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/inputs-and-validations.md` describes.
+the actor, and the `reason`. Reading them is `needs CLI: reading a run's events` — no tool reads them yet (`docs/operations/runs-inspection.md`, "Events"). Inputs in them are
+redacted as `docs/concepts/inputs-and-validations.md` describes.
 
 ## When the run fails and a person should decide
 
-Handing a failed or still-running checklist to a human review (`ask_for_manual.sh`) is not an answer to an item. It is
-`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/request-lifecycle.md`.
+Handing a failed or still-running checklist to a human review (ask for manual review) is not an answer to an item. It is
+`docs/operations/request-lifecycle.md`.

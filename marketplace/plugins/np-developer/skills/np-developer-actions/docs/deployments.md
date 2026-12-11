@@ -1,691 +1,475 @@
 # Deployments
 
-Operaciones de deployment en Nullplatform: crear y gestionar despliegues.
+Deployment operations in nullplatform: create and manage deployments.
 
-## @action POST /deployment
+Writes (`np_create`, `np_patch`) go through only if this connection's token allows them. Confirm with the user first.
 
-Crea un nuevo deployment en un scope.
+**Two limits of the tools here, used throughout this doc:**
+- `np_read` takes no query params, so `?include_messages=true` is not reachable through it. Use `np_list` with `include_messages: true` and filters that narrow to the one entity (e.g. `np_list {entity: "deployment", filters: {scope_id, include_messages: true}}`, then take the deployment you want from the result).
+- Starting and cancelling an approval are tool calls (`np_create {entity: "approval/execute", id}`, `np_create {entity: "approval/cancel", id}`). Asking for manual review of a checklist and asking whether an approval can be executed have no tool (see the gaps flagged in steps 10a and 10a-CHK).
 
-### Flujo obligatorio de deployment
+## @action Create a deployment
 
-**IMPORTANTE**: Un deployment requiere un proceso de discovery previo. NO asumir valores.
-Seguir estos pasos en orden:
+Creates a new deployment in a scope.
 
-#### Paso 0: Resolver app_id por nombre (np-lake)
+### Mandatory deployment flow
 
-Si el usuario proporciona un nombre de aplicacion en lugar de un ID:
+**IMPORTANT**: a deployment needs prior discovery. Do NOT assume values. Follow these steps in order:
+
+#### Step 0: Resolve app_id by name (lake)
+
+If the user gives an application name instead of an id:
 
 ```sql
 SELECT app_id, app_name, application_slug, status, nrn
 FROM core_entities_application FINAL
-WHERE _deleted = 0 AND app_name ILIKE '%termino%'
+WHERE _deleted = 0 AND app_name ILIKE {term:String}
 LIMIT 10
 ```
 
-Ejecutar via `/np-lake`. Si np-lake no esta disponible, el usuario debe proporcionar el app_id directamente.
+Run with `np_lake_query {sql, params: {term: "%text%"}}`. If the lake is unavailable, the user must give the app_id.
 
-#### Paso 1: Obtener datos de la aplicacion
+#### Step 1: Application data
 
-```bash
-np-api fetch-api "/application/<app_id>"
-```
+`np_read {entity: "application", id: "<app_id>"}`
 
-Del NRN extraer `organization_id` y `account_id`.
+From the NRN take `organization_id` and `account_id`.
 
-#### Paso 2: Obtener scopes disponibles
+#### Step 2: Available scopes
 
-```bash
-np-api fetch-api "/scope?application_id=<app_id>"
-```
+`np_list {entity: "scope", filters: {application_id: "<app_id>"}}`
 
-Filtrar por `status: "active"` (ignorar `failed`, `deleted`, `stopped`).
+Keep `status: "active"` (ignore `failed`, `deleted`, `stopped`).
 
-Mostrar al usuario los scopes disponibles:
+Show the user the available scopes:
 
-| Nombre | ID | Environment | Status |
-|--------|----|-------------|--------|
+| Name | ID | Environment | Status |
+|------|----|-------------|--------|
 | Production | <scope_id_1> | production | active |
 | Staging | <scope_id_2> | staging | active |
 
-**Preguntar al usuario en que scope quiere desplegar.**
+**Ask the user which scope to deploy to.**
 
-> **Alternativa np-lake (preferida)**: Incluye `asset_name` que se necesita en pasos posteriores:
+> **Lake alternative (preferred)**: includes `asset_name`, needed later:
 > ```sql
 > SELECT id, name, scope_slug, status, type, provider, asset_name
 > FROM core_entities_scope FINAL
-> WHERE _deleted = 0 AND application_id = {app_id} AND status = 'active'
+> WHERE _deleted = 0 AND application_id = {app_id:UInt64} AND status = 'active'
 > ORDER BY name
 > ```
 
-#### Paso 3: Obtener builds disponibles
+#### Step 3: Available builds
 
-```bash
-# Builds recientes de la aplicacion
-np-api fetch-api "/build?application_id=<app_id>&status=success&sort=created_at:desc&limit=10"
-```
+`np_list {entity: "build", filters: {application_id: "<app_id>", status: "success", sort: "created_at:desc", limit: 10}}`
 
-Mostrar al usuario los builds disponibles:
+Show the user the available builds:
 
-| Build ID | Branch | Commit | Fecha |
-|----------|--------|--------|-------|
+| Build ID | Branch | Commit | Date |
+|----------|--------|--------|------|
 | <build_id_1> | main | a1b2c3d | 2026-02-12 |
 | <build_id_2> | develop | e4f5g6h | 2026-02-11 |
 
-**Preguntar al usuario que build quiere desplegar.**
+**Ask the user which build to deploy.**
 
-> **Alternativa np-lake**: Permite buscar por branch:
+> **Lake alternative**: lets you search by branch:
 > ```sql
 > SELECT id, status, branch, commit, description, created_at
 > FROM core_entities_build FINAL
-> WHERE _deleted = 0 AND app_id = {app_id} AND status = 'successful'
+> WHERE _deleted = 0 AND app_id = {app_id:UInt64} AND status = 'successful'
 > ORDER BY created_at DESC LIMIT 10
 > ```
-> Filtrar por branch: `AND branch ILIKE '%feature%'`
+> Filter by branch: `AND branch ILIKE {branch:String}`
 
-#### Paso 4: Obtener releases del build elegido
+#### Step 4: Releases of the chosen build
 
-```bash
-np-api fetch-api "/release?application_id=<app_id>&build_id=<build_id>"
-```
+`np_list {entity: "release", filters: {application_id: "<app_id>", build_id: "<build_id>"}}`
 
-Si el build tiene un release existente, usarlo. Si no tiene release, crear uno primero
-(ver seccion `## @action POST /release` mas abajo).
+If the build has a release, use it. If not, create one first (see `## @action Create a release` below).
 
-> **Alternativa np-lake**:
+> **Lake alternative**:
 > ```sql
 > SELECT id, semver, build_id, status, created_at
 > FROM core_entities_release FINAL
-> WHERE _deleted = 0 AND app_id = {app_id}
+> WHERE _deleted = 0 AND app_id = {app_id:UInt64}
 > ORDER BY created_at DESC LIMIT 10
 > ```
 
-#### Paso 5: Verificar asset_name del scope
+#### Step 5: Check the scope's asset_name
 
-**IMPORTANTE**: El scope debe tener `asset_name` configurado para poder desplegar.
-Si `asset_name` es `null`, el deployment fallara con un error confuso:
-`"The scope and the release belongs to different applications"`.
+**IMPORTANT**: the scope must have `asset_name` set to deploy. If `asset_name` is `null`, the deployment fails with a confusing error: `"The scope and the release belongs to different applications"`.
 
-```bash
-np-api fetch-api "/scope/<scope_id>"
-```
+`np_read {entity: "scope", id: "<scope_id>"}`
 
-Verificar que el campo `asset_name` no sea `null`. Valores tipicos: `"docker-image-asset"`, `"lambda-asset"`.
+Check `asset_name` is not `null`. Typical values: `"docker-image-asset"`, `"lambda-asset"`.
 
-Si `asset_name` es `null`, se debe setear antes de desplegar:
+If `asset_name` is `null`, set it before deploying: `np_patch {entity: "scope", id: "<scope_id>", body: {"asset_name": "docker-image-asset"}}`
 
-```bash
-action-api.sh exec-api --method PATCH --data '{"asset_name":"docker-image-asset"}' "/scope/<scope_id>"
-```
+To know which assets exist, read the release: `np_read {entity: "release", id: "<release_id>"}`
 
-Para saber que assets existen, consultar el release:
+The available assets depend on the application's template. Common:
+- `docker-image-asset`: for K8s and EC2 scopes
+- `lambda-asset`: for serverless scopes
 
-```bash
-np-api fetch-api "/release/<release_id>"
-```
+**Ask the user which asset to use if there is more than one.**
 
-Los assets disponibles dependen del template de la aplicacion. Comunes:
-- `docker-image-asset`: para scopes K8s y EC2
-- `lambda-asset`: para scopes serverless
+#### Step 6: Pre-deploy analysis
 
-**Preguntar al usuario que asset usar si hay mas de uno.**
+Before deploying, gather the scope's current state to inform the user.
 
-#### Paso 6: Analisis pre-deploy
+##### 6a: Active deployment of the scope
 
-Antes de desplegar, recopilar informacion del estado actual del scope para informar al usuario.
+`np_read {entity: "scope", id: "<scope_id>"}`. From the scope take:
+- `active_deployment`: id of the current active deployment (if any)
+- `domain`: the scope's public URL (if applicable)
+- `capabilities.health_check`: path and health check configuration
+- `capabilities.visibility.reachability`: `public` or `private`
 
-##### 6a: Consultar deployment activo del scope
+Recent deployments of the scope:
+`np_list {entity: "deployment", filters: {scope_id: "<scope_id>", sort: "created_at:desc", limit: 5}}`
 
-```bash
-# Ver el scope para obtener el deployment activo y la configuracion
-np-api fetch-api "/scope/<scope_id>"
-```
+##### 6b: Deploy type (initial vs blue-green)
 
-Del scope extraer:
-- `active_deployment`: ID del deployment activo actual (si existe)
-- `domain`: URL publica del scope (si aplica)
-- `capabilities.health_check`: path y configuracion del health check
-- `capabilities.visibility.reachability`: si es `public` o `private`
+If the scope **has no** `active_deployment` (null or absent):
+- It is an **initial** deploy (first time). No traffic switch.
+- Tell the user: "This is the first deployment in this scope. Resources will be created from scratch."
 
-```bash
-# Ver deployments recientes del scope
-np-api fetch-api "/deployment?scope_id=<scope_id>&sort=created_at:desc&limit=5"
-```
+If the scope **has** `active_deployment`:
+- It is a **blue-green** deploy with traffic switch.
+- Read the active deployment to know which version runs: `np_list {entity: "deployment", filters: {scope_id: "<scope_id>", include_messages: true}}` and take the one whose id is `active_deployment`.
+- Take its `release_id` and read the release for the version: `np_read {entity: "release", id: "<active_release_id>"}`
+- Tell the user the version change: "Current version: vX.Y.Z → New version: vA.B.C"
 
-##### 6b: Determinar tipo de deploy (initial vs blue-green)
+##### 6c: Compare messages with the previous deployment
 
-Si el scope **no tiene** `active_deployment` (es null o no existe):
-- Este sera un deploy **initial** (primera vez). No habra traffic switch.
-- Informar: "Este es el primer deployment en este scope. Se crearan los recursos desde cero."
+Earlier finished deployments in the scope are a reference for which events to expect and how long they took. Review the `messages` of the last successful one (`status: finalized`) as a baseline for monitoring.
 
-Si el scope **tiene** `active_deployment`:
-- Este sera un deploy **blue-green** con traffic switch.
-- Consultar el deployment activo para saber que version esta corriendo:
+##### 6d: Parameter changes
 
-```bash
-np-api fetch-api "/deployment/<active_deployment_id>?include_messages=true"
-```
+Current parameters of the scope:
+`np_list {entity: "parameter", filters: {nrn: "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>:scope=<scope_id>"}}`
 
-- Obtener el `release_id` del deployment activo y consultar el release para saber la version:
+If parameters changed since the last deploy, tell the user which ones this deployment will apply.
 
-```bash
-np-api fetch-api "/release/<release_id_activo>"
-```
+#### Step 7: Build the questionnaire
 
-- Informar al usuario el cambio de version: "Version actual: vX.Y.Z → Nueva version: vA.B.C"
+Ask the user:
 
-##### 6c: Comparar mensajes con deployment anterior
+1. **Target scope**: options from step 2
+2. **Build/Release**: options from steps 3-4
+3. **Asset**: if the scope has no `asset_name`, which asset to use
 
-Si hay deployments anteriores finalizados en el scope, sirven como referencia para saber
-que eventos esperar y cuanto tardo. Revisar los `messages` del ultimo deployment exitoso
-(`status: finalized`) para tener una baseline de comparacion durante el monitoreo.
+#### Step 8: Confirm with the user
 
-##### 6d: Verificar cambios de parametros
+Show a friendly summary. Do NOT show technical details (tool, JSON).
 
-```bash
-# Consultar parametros actuales del scope
-np-api fetch-api "/parameter?nrn=organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>:scope=<scope_id>"
-```
+Example:
 
-Si hubo cambios de parametros desde el ultimo deploy, informar al usuario cuales son
-los parametros que se aplicaran con este deployment.
-
-#### Paso 7: Armar cuestionario interactivo
-
-Usando `AskUserQuestion`:
-
-1. **Scope target**: opciones del paso 2
-2. **Build/Release**: opciones del paso 3-4
-3. **Asset**: si el scope no tiene `asset_name`, preguntar que asset usar
-
-#### Paso 8: Confirmar con el usuario
-
-Mostrar un resumen amigable para el usuario. NO mostrar detalles tecnicos (POST, JSON, endpoints).
-
-Ejemplo de confirmacion:
-
-> Voy a desplegar la aplicacion **orders-api** con estos datos:
+> I'll deploy the application **orders-api** with:
 >
-> - **Scope**: Production (Kubernetes, publico)
-> - **Release**: v0.0.1 (build del commit `75083ad` en branch `main`)
+> - **Scope**: Production (Kubernetes, public)
+> - **Release**: v0.0.1 (build of commit `75083ad` on branch `main`)
 > - **Asset**: docker-image-asset
-> - **Dominio**: orders-api-production.org-main.nullapps.io
-> - **Tipo**: Deploy inicial (primera vez en este scope)
+> - **Domain**: orders-api-production.org-main.nullapps.io
+> - **Type**: Initial deploy (first time in this scope)
 >
-> ¿Confirmas?
+> Confirm?
 
-Pedir confirmacion explicita.
+Ask for explicit confirmation.
 
-#### Paso 9: Ejecutar
+#### Step 9: Execute
 
-```bash
-action-api.sh exec-api --method POST --data '<json>' "/deployment"
-```
+`np_create {entity: "deployment", body: {...}}`
 
-**Si retorna error "already a running deployment"**: El scope tiene un deployment previo en status
-`running` que debe finalizarse primero. Ver seccion `## Error: "already a running deployment"`
-mas abajo para el procedimiento de finalizacion.
+**If it returns "already a running deployment"**: the scope has a previous deployment in `running` that must be finalized first. See section `## Error: "already a running deployment"` below.
 
-#### Paso 10: Monitorear el deployment
+#### Step 10: Monitor the deployment
 
-**IMPORTANTE**: Despues de crear el deployment, monitorear su progreso.
-El deployment pasa por: `creating_approval` → `creating` → `waiting_for_instances` → `running` → (usuario finaliza) → `finalizing` → `finalized`
+**IMPORTANT**: after creating the deployment, monitor its progress. It goes `creating_approval` → `creating` → `waiting_for_instances` → `running` → (user finalizes) → `finalizing` → `finalized`
 
-**CRITICO - NO FINALIZAR AUTOMATICAMENTE**: Cuando el deployment llega a `running` con trafico
-al 100%, **NO hacer PATCH a `finalizing`** sin confirmacion explicita del usuario. La finalizacion
-**destruye la infraestructura de la version anterior** y elimina la posibilidad de rollback
-instantaneo. Nullplatform mantiene ambas versiones corriendo hasta 2 horas, permitiendo rollback
-automatico e instantaneo durante ese periodo. Solo finalizar si el usuario explicitamente confirma
-que no necesita la ventana de rollback.
+**CRITICAL - DO NOT FINALIZE AUTOMATICALLY**: when the deployment reaches `running` with 100% traffic, do NOT patch it to `finalizing` without the user's explicit confirmation. Finalizing **destroys the previous version's infrastructure** and removes instant rollback. nullplatform keeps both versions running for up to 2 hours, allowing instant automatic rollback in that period. Only finalize if the user explicitly confirms they don't need the rollback window.
 
-```bash
-# Verificar estado del deployment (repetir cada 15-30 segundos)
-np-api fetch-api "/deployment/<deployment_id>?include_messages=true"
-```
+Check the state (repeat every 15-30 seconds):
+`np_list {entity: "deployment", filters: {scope_id: "<scope_id>", include_messages: true}}` and take the deployment (or `np_read {entity: "deployment", id}` when messages are not needed).
 
-**CRITICO - `creating_approval` NO se monitorea desde el deployment**: mientras haya una
-aprobacion abierta, `deployment.status` se queda CLAVADO en `creating_approval` — pollearlo
-no informa nada (ni siquiera cambia cuando la checklist termina de evaluar o falla). Al ver
-`creating_approval` UNA vez, dejar de pollear el deployment e ir DIRECTO al paso 10a: la
-señal de progreso y de terminacion vive en el approval (modo policy) o en el checklist run
-(modo checklist). Se vuelve a pollear el deployment recien cuando el approval quedo
-`approved`/`auto_approved` y el deployment arranco.
+**CRITICAL - `creating_approval` is NOT monitored from the deployment**: while an approval is open, `deployment.status` stays STUCK in `creating_approval`; polling it tells nothing (it doesn't even change when the checklist finishes evaluating or fails). Once you see `creating_approval`, stop polling the deployment and go STRAIGHT to step 10a: progress and completion signals live in the approval (policy mode) or the checklist run (checklist mode). Poll the deployment again only once the approval is `approved`/`auto_approved` and the deployment started.
 
-#### Paso 10a: Si el deployment queda en `creating_approval`
+#### Step 10a: If the deployment stays in `creating_approval`
 
-El status `creating_approval` significa que el deployment esta esperando una aprobacion —
-que puede evaluarse por **policies** (modo clasico) o por **checklist** (el modo nuevo).
+`creating_approval` means the deployment waits for an approval, which may be evaluated by **policies** (classic mode) or by **checklist** (the new mode).
 
-**Paso previo OBLIGATORIO — detectar el modo ANTES de elegir flujo** (saltearlo es la causa
-tipica de quedarse esperando algo que nunca va a pasar):
+**MANDATORY first step: detect the mode BEFORE choosing a flow** (skipping it is the typical cause of waiting for something that will never happen):
 
-```bash
-# Buscar el approval del deployment y leer su modo (NRN URL-encoded: = → %3D, : → %3A)
-np-api fetch-api "/approval?nrn=<deployment_nrn_encoded>" \
-  | jq '.results[0] | {id, status, mode, checklist}'
-```
+`np_list {entity: "approval", filters: {nrn: "<deployment_nrn>"}}`. From `results[0]` take `id`, `status`, `mode`, `checklist`.
 
-- `mode: "checklist"` → ir DIRECTO al paso **10a-CHK** (mas abajo). No hay `policy_context`;
-  todo lo que sigue de policies (10a.1–10a.4) NO aplica.
-- `mode: "policy"` o `null` → seguir este flujo de policies (10a.1 en adelante).
+- `mode: "checklist"` → go STRAIGHT to step **10a-CHK** (below). There is no `policy_context`; everything about policies (10a.1–10a.4) does NOT apply.
+- `mode: "policy"` or `null` → follow this policy flow (10a.1 onward).
 
-**IMPORTANTE**: La **aprobacion** en si NO se puede hacer desde este skill — es un proceso
-organizacional que pasa por canales externos (Slack, UI de Nullplatform, etc.). Sin embargo,
-una vez aprobado, el **inicio del deployment** SI se puede ejecutar desde este skill via
-`POST /approval/{id}/execute`.
+**IMPORTANT**: the **approval** itself cannot be done from this skill: it is an organizational process through external channels (Slack, nullplatform UI, etc.). Once approved, **starting the deployment** is `np_create {entity: "approval/execute", id: "<approval_id>"}`: a write, so confirm with the user first; it goes through only if this connection's token allows it. Otherwise the user starts it from the nullplatform UI.
 
-##### 10a.1: Consultar el estado del approval via API
+##### 10a.1: Approval state via the API
 
-Usar el NRN del deployment (obtenido de la respuesta del POST /deployment) para buscar el approval:
+Use the deployment NRN (from the deployment create response) to find the approval:
 
-```bash
-# Buscar approval del deployment por NRN (URL-encoded: = → %3D, : → %3A)
-np-api fetch-api "/approval?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>%3Anamespace%3D<ns_id>%3Aapplication%3D<app_id>%3Ascope%3D<scope_id>%3Adeployment%3D<deployment_id>"
-```
+`np_list {entity: "approval", filters: {nrn: "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>:scope=<scope_id>:deployment=<deployment_id>"}}`
 
-Del resultado extraer:
+From the result take:
 
 - `status`: `pending` | `approved` | `auto_approved` | `auto_denied` | `denied` | `cancelled` | `expired`
 - `execution_status`: `pending` | `executing` | `success` | `failed` | `expired`
-- `policy_context.policies[]`: Policies evaluadas y si pasaron o no
-- `policy_context.action`: `auto` (auto-aprobado/auto-denegado) | `manual` (requiere aprobacion humana)
+- `policy_context.policies[]`: evaluated policies and whether they passed
+- `policy_context.action`: `auto` (auto-approved/auto-denied) | `manual` (needs human approval)
 
-**Interpretar el resultado:**
+**Interpret the result:**
 
-| `status` | `execution_status` | Significado | Accion |
-|----------|--------------------|--------------| ------|
-| `pending` | `pending` | Esperando aprobacion humana | Solicitar aprobacion por canal correspondiente |
-| `approved` | `pending` | Aprobado, esperando inicio | Ejecutar `POST /approval/{id}/execute` |
-| `approved` | `executing` | Ejecutandose | Esperar. Si sigue `executing`, `GET /approval/{id}/can_execute`: con `can_execute: true`, lo que lo ejecutaba se cayo (lleva mas de 60 s): reintentar con `POST /approval/{id}/execute` o cancelar con `POST /approval/{id}/cancel`; con `false` + `Approval is already executed`, sigue en curso |
-| `approved` | `success` | Completado | Continuar flujo |
-| `approved` | `failed` | Ejecucion fallo | Diagnosticar; se reintenta con `POST /approval/{id}/execute` |
-| `approved` | `expired` | Ventana de ejecucion expiro | Informar, puede necesitar recrear |
-| `auto_approved` | `*` | Policies pasaron, auto-aprobado (el engine lo arranca) | Continuar flujo; con `failed` o `executing` de mas de 60 s, como las filas de `approved` |
-| `auto_denied` | - | Policies rechazaron automaticamente | Mostrar policies que fallaron, sugerir fixes |
-| `denied` | - | Rechazado manualmente | Informar |
-| `cancelled` | - | Cancelado | Informar |
-| `expired` | - | Expiro sin respuesta | Informar, recrear deployment si necesario |
+| `status` | `execution_status` | Meaning | Action |
+|----------|--------------------|---------|--------|
+| `pending` | `pending` | Waiting for human approval | Ask for approval through the right channel |
+| `approved` | `pending` | Approved, waiting to start | Start it: `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
+| `approved` | `executing` | Running | Wait. If it stays `executing`, the question is whether it can be executed again (`needs CLI: asking whether an approval can be executed` — no tool does it yet: read `execution_status` and its age from the approval instead): `can_execute: true` means whatever was running it died (over 60 s): retry with `np_create {entity: "approval/execute", id: "<approval_id>"}` or cancel with `np_create {entity: "approval/cancel", id: "<approval_id>"}`, after confirming with the user; `false` + `Approval is already executed` means it is still running |
+| `approved` | `success` | Done | Continue flow |
+| `approved` | `failed` | Execution failed | Diagnose; it is retried with `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
+| `approved` | `expired` | Execution window expired | Tell the user, may need to recreate |
+| `auto_approved` | `*` | Policies passed, auto-approved (the engine starts it) | Continue flow; with `failed`, or `executing` for over 60 s, like the `approved` rows |
+| `auto_denied` | - | Policies rejected automatically | Show failed policies, suggest fixes |
+| `denied` | - | Rejected manually | Tell the user |
+| `cancelled` | - | Cancelled | Tell the user |
+| `expired` | - | Expired with no reply | Tell the user, recreate the deployment if needed |
 
-Analizar `policy_context.policies[]` para identificar que policies fallaron (`passed: false`)
-y que condiciones no se cumplieron (`evaluations[].result: "not_met"`).
+Analyze `policy_context.policies[]` to find which policies failed (`passed: false`) and which conditions were not met (`evaluations[].result: "not_met"`).
 
-**Opciones segun el estado:**
+**Options by state:**
 
-1. **`auto_denied` o `denied`**: Corregir y recrear con valores que cumplan las policies,
-   o escalar a un administrador
-2. **`pending`**: Indicar que debe solicitar aprobación por el canal correspondiente
-   (Slack, UI de Nullplatform). Si tiene permisos, puede aprobar via:
-   ```bash
-   action-api.sh exec-api --method POST --data '{"status":"approved"}' "/approval/<approval_id>"
-   ```
-3. **`approved` + `execution_status: pending`**: El deployment fue aprobado pero necesita
-   ser iniciado. Ejecutar via API o desde la UI de Nullplatform
-4. **`expired`**: Recrear el deployment si la ventana de aprobacion expiro
+1. **`auto_denied` or `denied`**: fix and recreate with values that meet the policies, or escalate to an administrator
+2. **`pending`**: tell the user to request approval through the right channel (Slack, nullplatform UI). If they have permission, approve with `np_create {entity: "approval/approve", id: "<approval_id>", body: {}}` (check the body with `np_describe {entity: "approval/approve", include_body_schema: true}`; confirm first)
+3. **`approved` + `execution_status: pending`**: the deployment was approved but must be started: `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user (or the user starts it from the nullplatform UI)
+4. **`expired`**: recreate the deployment if the approval window expired
 
-##### 10a-CHK: Approvals en modo checklist
+##### 10a-CHK: Approvals in checklist mode
 
-Si el approval tiene `mode: "checklist"`, NO hay `policy_context` — la evaluacion vive en
-un **checklist run**. La fila del approval trae un resumen en `checklist` (`aggregate_status`,
-`final_outcome`, `outcome_reason`, `items_summary`) y el detalle completo se lee con:
+If the approval has `mode: "checklist"`, there is NO `policy_context`: the evaluation lives in a **checklist run**. The approval row carries a summary in `checklist` (`aggregate_status`, `final_outcome`, `outcome_reason`, `items_summary`) and the full detail is read with:
 
-```bash
-np-api fetch-api "/approval/<approval_id>/checklist"
-```
+`np_list {entity: "approval/checklist", params: {id: "<approval_id>"}}`
 
-Del resultado importan:
+What matters in the result:
 
-- `items[]`: cada item con `id`, `title`, `description`, `behavior` (`gate` bloquea,
-  `informational` no), `status` (`passed`/`failed`/`pending`/`skipped`) y — para condiciones —
-  `state.details.query`: la **condicion esperada** en formato mongo-like (ej.
-  `{"build.metadata.coverage": {"$gte": 80}}`). Esto es lo que la checklist valida y por que.
-- `context_snapshot`: el contexto contra el que se evaluo (mismo addressing que las queries:
-  `build.metadata.coverage` en la query se lee de `.build.metadata.coverage` aca). Comparar
-  query vs snapshot dice EXACTAMENTE que valor no cumplio.
-- `action_config.on_checklist_fail`: `deny` | `pending` (default) | `manual` — decide que pasa
-  al fallar. Con `deny` el approval queda `auto_denied` (terminal, sin `ask_for_manual`); con
-  `pending` aplica el loop de agente de abajo (fail retomable, nadie notificado); con `manual`
-  un fail va DERECHO a review clasica (no hay fail retomable: ya esta en la waiting room, solo
-  queda esperar aprobacion o cancelar).
-- Un **deployment group** cuyos deployments gateados dependen de UNA sola accion de checklist tiene
-  un run comun con esa accion (el approval del grupo la lleva en `approval_action_id`), que cubre
-  solo esos deployments: en el run, `deployments` y `deployment_group.deployments_amount` cuentan
-  solo los gateados, y el approval sigue listando el grupo entero. Un deployment cuyo scope no
-  tiene approval action no se evalua.
-- Un **deployment group** cuyos deployments dependen de acciones de checklist DISTINTAS tiene UN
-  run compuesto, sin accion ni spec unica: `specification_id` es `null`, el approval del grupo
-  tiene `approval_action_id: null`, las entradas (una por accion, con su spec y sus deployments)
-  estan en `specification_snapshot.specifications[]` y todos los ids de item llevan el prefijo
-  `s<n>__` (`s2__coverage_gate`). `action_config.on_checklist_fail` es el efectivo y
-  `action_config.specifications[]` el de cada entrada. Una entrada con `deny` que falla falla todo el
-  run; una con `manual`/`pending` espera a las demas. Mezclar acciones de checklist con acciones
-  de policies en un grupo NO esta soportado (el grupo no tiene run, no se aprueba hasta que
-  cada hijo con checklist termine aprobado y, mientras el run de un hijo siga abierto, tampoco
-  se rechaza directo: se cancela). Detalle: → Ver /np-checklist.
-- `available_actions`: verbos disponibles (`ask_for_manual`, `cancel`, `override`).
-- `execution`: `{ trigger, automatic_run, on_approval }` — que hace el approval con el deployment
-  al aprobarse. `on_approval: execute` → arranca solo; `wait` → espera `POST /approval/{id}/execute`.
-  `trigger` es el `definition.execution_trigger` de la spec (`explicit` si no lo declara) y
-  `automatic_run` dice si ninguna persona ni sistema externo intervino en el run. Lo calcula la
-  API con la misma regla con que ejecuta: leerlo, no re-derivarlo (la regla completa:
-  → Ver /np-checklist).
+- `items[]`: each item with `id`, `title`, `description`, `behavior` (`gate` blocks, `informational` doesn't), `status` (`passed`/`failed`/`pending`/`skipped`) and, for conditions, `state.details.query`: the **expected condition** in mongo-like format (e.g. `{"build.metadata.coverage": {"$gte": 80}}`). This is what the checklist validates and why.
+- `context_snapshot`: the context it was evaluated against (same addressing as the queries: `build.metadata.coverage` in the query is read from `.build.metadata.coverage` here). Comparing query vs snapshot says EXACTLY which value failed.
+- `action_config.on_checklist_fail`: `deny` | `pending` (default) | `manual`: decides what happens on failure. With `deny` the approval ends `auto_denied` (terminal, no `ask_for_manual`); with `pending` the agent loop below applies (retryable fail, nobody notified); with `manual` a fail goes STRAIGHT to classic review (no retryable fail: it is already in the waiting room, only waiting for approval or cancelling remains).
+- A **deployment group** whose gated deployments depend on ONE checklist action has one common run with that action (the group's approval carries it in `approval_action_id`), covering only those deployments: in the run, `deployments` and `deployment_group.deployments_amount` count only the gated ones, while the approval still lists the whole group. A deployment whose scope has no approval action is not evaluated.
+- A **deployment group** whose deployments depend on DIFFERENT checklist actions has ONE composite run, with no single action or spec: `specification_id` is `null`, the group's approval has `approval_action_id: null`, the entries (one per action, with its spec and its deployments) are in `specification_snapshot.specifications[]`, and every item id carries the prefix `s<n>__` (`s2__coverage_gate`). `action_config.on_checklist_fail` is the effective one and `action_config.specifications[]` holds each entry's. An entry with `deny` that fails fails the whole run; one with `manual`/`pending` waits for the others. Mixing checklist actions with policy actions in one group is NOT supported (the group has no run, it is not approved until every child with a checklist ends approved and, while a child's run is still open, it is not rejected directly either: it is cancelled). Detail: `np_skill_read {name: "np-checklist"}`.
+- `available_actions`: available verbs (`ask_for_manual`, `cancel`, `override`).
+- `execution`: `{ trigger, automatic_run, on_approval }`: what the approval does with the deployment once approved. `on_approval: execute` → it starts by itself; `wait` → it waits for someone to start it (`np_create {entity: "approval/execute", id: "<approval_id>"}`). `trigger` is the spec's `definition.execution_trigger` (`explicit` if not declared) and `automatic_run` says whether no person or external system took part in the run. The API computes it with the same rule it executes by: read it, don't re-derive it (full rule: `np_skill_read {name: "np-checklist"}`).
 
-**Monitorear el RUN (no el deployment) hasta que resuelva:**
+**Monitor the RUN (not the deployment) until it resolves:**
 
-Mientras la checklist evalua (items external corriendo analisis, agentes auditando, etc.)
-el deployment sigue clavado en `creating_approval` y el approval en `pending` — el UNICO
-lugar donde se ve progreso es el run:
+While the checklist evaluates (external items running analysis, agents auditing, etc.) the deployment stays stuck in `creating_approval` and the approval in `pending`: the ONLY place progress shows is the run. Repeat the `approval/checklist` read every 10-15 seconds WHILE `aggregate_status` is `pending_items` / `pending_aggregation`. From each result take `aggregate_status`, `final_outcome`, `outcome_reason`, and count the items by `status`.
 
-```bash
-# Repetir cada 10-15 segundos MIENTRAS aggregate_status sea pending_items / pending_aggregation
-np-api fetch-api "/approval/<approval_id>/checklist" | jq '{
-  aggregate_status, final_outcome, outcome_reason,
-  progreso: [.items[] | {id, status}] | group_by(.status) | map({(.[0].status): length}) | add
-}'
-```
+**Termination condition: the run FINISHED when `aggregate_status` is `resolved`** (or `pending_override`, which waits for a human decision). Then `final_outcome` says the result and you continue with the table below. Typical signs that there is nothing more to wait for:
 
-**Condicion de terminacion — el run TERMINO cuando `aggregate_status` es `resolved`**
-(o `pending_override`, que espera decision humana). Ahi `final_outcome` dice el resultado
-y se sigue con la tabla de abajo. Señales tipicas de que ya no hay que esperar mas:
+- `aggregate_status: resolved` + `final_outcome: approve` → the approval becomes `auto_approved`. Whether the deployment starts by itself is `execution.on_approval`: `execute` → it already started (`execution_status` `executing` → `success`; back to step 10 to monitor the deployment); `wait` → it waits for someone to start it (`np_create {entity: "approval/execute", id: "<approval_id>"}`; table below).
+- `aggregate_status: resolved` + `final_outcome: fail` → NOTHING else will change by itself: the deployment stays in `creating_approval` forever. Go NOW to the agent loop or `ask-for-manual` per the table; waiting more is a mistake.
+- `aggregate_status: pending_override` → a gate failed and an override item is pending: a human decision, stop polling in a loop.
+- Individual items `failed` while the run is still `pending_items` → items may still be missing, but you can already read the failed items' `state.details` to prepare the fix.
 
-- `aggregate_status: resolved` + `final_outcome: approve` → el approval pasa a
-  `auto_approved`. Si el deployment arranca solo lo dice `execution.on_approval`: `execute` → ya
-  arranco (`execution_status` `executing` → `success`; volver al paso 10 a monitorear el
-  deployment); `wait` → espera `POST /approval/{id}/execute` (tabla de abajo).
-- `aggregate_status: resolved` + `final_outcome: fail` → NADA mas va a cambiar solo:
-  el deployment se queda en `creating_approval` para siempre. Pasar YA al loop de agente
-  o a `ask-for-manual` segun la tabla — seguir esperando es un error.
-- `aggregate_status: pending_override` → un gate fallo y hay item de override pendiente:
-  decision humana, no seguir polleando en loop.
-- Items individuales en `failed` con el run aun `pending_items` → todavia pueden faltar
-  items, pero ya se puede ir leyendo `state.details` de los fallidos para preparar el fix.
+**Interpret states (checklist mode):**
 
-**Interpretar estados (modo checklist):**
-
-| `status` approval | `checklist.final_outcome` | Significado | Accion |
+| approval `status` | `checklist.final_outcome` | Meaning | Action |
 |---|---|---|---|
-| `auto_approved` | `approve` + `execution.on_approval: execute` | Gates pasaron y el deployment arranco solo | Monitorear el deployment (paso 10); con `execution_status: failed`, reintentar con `POST /approval/{id}/execute` |
-| `auto_approved` | `approve` + `execution.on_approval: wait` | Gates pasaron, falta el inicio | `POST /approval/{id}/execute` para iniciar |
-| `approved` | `approve_with_override` | Un gate fallo y un override lo destrabo | Segun `execution.on_approval`, como las dos filas de arriba (solo `any_approval` lo arranca solo) |
-| `pending` | `null` (aggregate `pending_items`) | Items manuales/external pendientes | Ver `items_summary.first_pending_actionable_by_me`; un reviewer resuelve items via el skill np-checklist |
-| `pending` | `fail` + `on_checklist_fail: pending` | **Fail retomable** — nadie fue notificado | Loop de agente (abajo) |
-| `pending` | `fail` + `outcome_reason: requested_manual_review` | Ya escalado a review clasica | Esperar aprobacion humana; luego execute, salvo `execution.on_approval: execute` (`any_approval`): ahi lo arranca el approve del reviewer |
-| `auto_denied` | `fail` (action con `deny`) | Gates fallaron, denegado | Corregir la causa y recrear deployment |
+| `auto_approved` | `approve` + `execution.on_approval: execute` | Gates passed and the deployment started by itself | Monitor the deployment (step 10); with `execution_status: failed`, retry with `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
+| `auto_approved` | `approve` + `execution.on_approval: wait` | Gates passed, start missing | Start it: `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
+| `approved` | `approve_with_override` | A gate failed and an override unblocked it | By `execution.on_approval`, like the two rows above (only `any_approval` starts by itself) |
+| `pending` | `null` (aggregate `pending_items`) | Manual/external items pending | See `items_summary.first_pending_actionable_by_me`; a reviewer resolves items with the np-checklist skill (`np_skill_read {name: "np-checklist"}`) |
+| `pending` | `fail` + `on_checklist_fail: pending` | **Retryable fail**: nobody was notified | Agent loop (below) |
+| `pending` | `fail` + `outcome_reason: requested_manual_review` | Already escalated to classic review | Wait for human approval; then start it, unless `execution.on_approval: execute` (`any_approval`): then the reviewer's approve starts it |
+| `auto_denied` | `fail` (action with `deny`) | Gates failed, denied | Fix the cause and recreate the deployment |
 
-**Loop de agente para el fail retomable** (el caso de diseño: la checklist es una gate
-educativa — p.ej. cumplimiento de decisiones de arquitectura — y un agente puede resolverla
-solo, sin molestar a un humano):
+**Agent loop for the retryable fail** (the design case: the checklist is an educational gate, e.g. compliance with architecture decisions, and an agent can resolve it alone without bothering a human):
 
-```bash
-# 1. Leer QUE fallo y QUE se esperaba
-np-api fetch-api "/approval/<approval_id>/checklist" | jq '{
-  failed_gates: [.items[] | select(.status=="failed" and .behavior=="gate")
-    | {id, title, description, expected: .state.details.query}],
-  contexto: .context_snapshot | {build, release, user}
-}'
+1. Read WHAT failed and WHAT was expected: from the `approval/checklist` result take the failed gates (`items` with `status: "failed"` and `behavior: "gate"`: `id`, `title`, `description`, `state.details.query` as the expectation) and the `context_snapshot` (`build`, `release`, `user`).
+2. Fix the cause in the code/metadata (meet the expected query: raise coverage, comply with the architecture policy, etc.). This happens outside this server: the user changes the code.
+3. Withdraw this attempt and redeploy: the new deployment re-evaluates the checklist. Cancelling is `np_create {entity: "approval/cancel", id: "<approval_id>"}`, after confirming with the user. Then a normal `np_create {entity: "deployment"}` with the corrected build.
+4. LAST RESORT, the gate genuinely needs a human exception: `needs CLI: asking for manual review of a checklist` (`ask-for-manual`) — no tool does it yet: the user does it from the nullplatform UI, giving the `reason` why the gate can't be met. It turns the approval into CLASSIC review (waiting room), notifies the reviewers (only now: the retryable fail notifies nobody), and once approved it is started with `np_create {entity: "approval/execute", id: "<approval_id>"}`, unless `execution.on_approval: execute` (`any_approval`): then the reviewer's approve starts it.
 
-# 2. Arreglar la causa en el codigo/metadata (cumplir la query esperada:
-#    subir cobertura, cumplir la politica de arquitectura, etc.)
+Rules for the agent:
 
-# 3. Retirar este intento y redeployar — el deployment nuevo re-evalua la checklist
-np-api fetch-api --method POST --data '{}' "/approval/<approval_id>/cancel"
-#    (luego POST /deployment normal con el build corregido)
+1. **ALWAYS prefer fix-and-redeploy** over `ask-for-manual`: the checklist exists to teach the standard, not to generate exception requests.
+2. `ask-for-manual` is requester-only: it works only with the same identity that created the deployment.
+3. A failed `informational` item does NOT block: spend no effort on it.
+4. The checklist's `manual` items are resolved by a reviewer (np-checklist skill); if `first_pending_actionable_by_me` is not null, the caller itself can resolve it.
 
-# 4. ULTIMO RECURSO — el gate genuinamente necesita excepcion humana:
-np-api fetch-api --method POST --data '{"reason": "<por que no puedo cumplirlo>"}'   "/approval/<approval_id>/checklist/ask-for-manual"
-#    Esto convierte el approval en la review CLASICA (waiting room), notifica a los
-#    reviewers (recien aca — el fail retomable no notifica a nadie), y al aprobarse
-#    se inicia con POST /approval/{id}/execute, salvo execution.on_approval: execute
-#    (any_approval): ahi lo arranca el approve del reviewer.
-```
-
-Reglas para el agente:
+##### 10a.2: Show evaluated policy detail
 
-1. **Preferir SIEMPRE arreglar-y-redeployar** sobre `ask-for-manual` — la checklist
-   existe para enseñar el estandar, no para generar pedidos de excepcion.
-2. `ask-for-manual` es requester-only: solo funciona con la misma identidad que creo
-   el deployment.
-3. Un item `informational` fallido NO bloquea — no gastar esfuerzo en el.
-4. Los items `manual` de la checklist los resuelve un reviewer (skill np-checklist,
-   `manual_approve_item.sh`); si `first_pending_actionable_by_me` no es null, el
-   PROPIO caller puede resolverlo.
+From the approval's `policy_context.policies[]`, show the user:
 
-##### 10a.2: Mostrar detalle de policies evaluadas
+| Policy | Condition | Result |
+|--------|-----------|--------|
+| `name` | `conditions` (readable) | passed: true/false |
 
-Del `policy_context.policies[]` del approval, mostrar al usuario:
-
-| Policy | Condicion | Resultado |
-|--------|-----------|-----------|
-| `name` | `conditions` (legible) | passed: true/false |
+This lets the user understand WHY manual approval was required.
 
-Esto le permite al usuario entender POR QUE se requirio aprobacion manual.
+##### 10a.3: Where to approve
 
-##### 10a.3: Buscar donde se puede aprobar
+Notification channels of the account:
 
-Consultar notification channels del account:
+`np_list {entity: "notification/channel", filters: {nrn: "organization=<org_id>:account=<account_id>"}}`
 
-```bash
-# Listar notification channels del account que manejan approvals
-np-api fetch-api "/notification/channel?nrn=organization%3D<org_id>%3Aaccount%3D<account_id>"
-```
+Keep the results whose `source` includes `"approval"`. These channels receive approval notifications and say where the user can approve.
 
-Filtrar los resultados por `source` que incluya `"approval"`. Estos canales son los que
-reciben las notificaciones de aprobacion y determinan donde el usuario puede aprobar.
+**Approval channel types:**
 
-**Tipos de canales de approval:**
+| Type | Where to approve | Example |
+|------|------------------|---------|
+| `slack` | The Slack channel in `configuration.channels` | The channel has a message with Approve/Deny buttons |
+| `http` | External webhook that processes the approval automatically | URL in `configuration.url` |
+| `agent` | An agent evaluates and decides automatically | The agent uses policies to auto-approve or reject |
 
-| Tipo | Donde aprobar | Ejemplo |
-|------|--------------|---------|
-| `slack` | Ir al canal de Slack indicado en `configuration.channels` | El canal configurado tendra un mensaje con botones Approve/Deny |
-| `http` | Webhook externo que procesa la aprobacion automaticamente | URL configurada en `configuration.url` |
-| `agent` | Un agent evalua y decide automaticamente | El agent usa policies para auto-aprobar o rechazar |
+**Tell the user:**
 
-**Informar al usuario:**
+1. The active approval channels found
+2. Type and destination (e.g. "There is a Slack channel `#approvals` where you can approve")
+3. That they can also approve from the **nullplatform UI** (app → scope → pending deployment)
 
-1. Listar los canales de approval activos encontrados
-2. Indicar el tipo y destino (ej: "Hay un canal Slack `#approvals` donde podes aprobar")
-3. Mencionar que tambien se puede aprobar desde la **UI de Nullplatform** (ir a la app → scope → deployment pendiente)
+##### 10a.4: Monitor until approved and started
 
-##### 10a.4: Monitorear hasta que se apruebe e inicie
+Repeat the approval read every 15-30 seconds: `np_list {entity: "approval", filters: {nrn: "<deployment_nrn>"}}`
 
-Repetir la consulta del approval cada 15-30 segundos:
+When the approval reaches `status: approved`:
+- If `execution_status: pending`: start the deployment with `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user
+- If `execution_status: executing` or `success`: it already started. Continue to step 10b/10c (deployment monitoring)
+- If `execution_status: failed`: the callback failed; it is retried with `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user
 
-```bash
-np-api fetch-api "/approval?nrn=<deployment_nrn_encoded>"
-```
+**Expected result of step 10a**: the user knows the approval state, which policies failed, WHERE to approve, and how to start the deployment once approved.
 
-Cuando el approval pase a `status: approved`:
-- Si `execution_status: pending`: Preguntar al usuario si quiere iniciar el deployment. Si confirma, ejecutar `POST /approval/{id}/execute` (ver seccion correspondiente mas abajo)
-- Si `execution_status: executing` o `success`: ya arranco. Continuar al paso 10b/10c (monitoreo del deployment)
-- Si `execution_status: failed`: el callback fallo; se reintenta con `POST /approval/{id}/execute`
+**If the deployment is cancelled by policies** (status goes to `cancelled` from `creating_approval`):
+- The policies evaluated and rejected automatically
+- Common causes: coverage below the required threshold, critical vulnerabilities in the build
+- Tell the user and suggest: fix the build, or deploy manually from the UI
 
-**Resultado esperado del paso 10a**: El usuario sabe el estado del approval, que policies fallaron,
-DONDE ir a aprobar, y puede iniciar el deployment via API una vez aprobado.
+#### Step 10b: If the deployment fails
 
-**Si el deployment es cancelado por policies** (status pasa a `cancelled` desde `creating_approval`):
-- Significa que las policies evaluaron y rechazaron automaticamente
-- Causas comunes: coverage < umbral requerido, vulnerabilidades criticas en el build
-- Informar al usuario y sugerir: corregir el build, o desplegar manualmente desde la UI
+If the status is `failed`:
 
-#### Paso 10b: Si el deployment falla
+1. Get the scope's `instance_id`: `np_read {entity: "scope", id: "<scope_id>"}`
+2. The service's actions: `np_list {entity: "service/action", params: {serviceId: "<instance_id>"}, filters: {limit: 10}}`
+3. For each action with `status=failed`, get the messages: `np_list {entity: "service/action", params: {serviceId: "<instance_id>"}, filters: {id: "<action_id>", include_messages: true}}`
 
-Si el status es `failed`:
+**Common errors:**
 
-```bash
-# Obtener el instance_id del scope
-np-api fetch-api "/scope/<scope_id>"
+| Symptom | Probable cause | Diagnosis |
+|---------|----------------|-----------|
+| `creating_approval` then `cancelled` | Policies reject (coverage, vulns) | Check build quality, deploy from the UI |
+| `creating_approval` with `auto_denied` | Policies rejected automatically | Check the approval's `policy_context.policies[]` to see what failed |
+| Approval `pending` with `checklist.final_outcome: fail` | Retryable checklist fail (checklist mode, `on_checklist_fail: pending`) | Read the failed gates of the run, fix the cause, cancel and redeploy (step 10a-CHK) |
+| Approval `expired` | Approval window expired with no reply | Recreate the deployment if needed |
+| `failed` with no messages | The agent didn't process the notification | Check notification channels and the agent |
+| BackOff events in messages | Container crashes on start | Check logs: health check path, port, environment variables |
+| Timeout in `deploying` | Health check doesn't answer | Check `initial_delay_seconds`, the app's port |
+| `finalized` but the app doesn't answer | App started but has errors | Check application logs (`np_logs`) |
+| Stays in `pending`/`creating` with no progress | `before` entity hook blocking | Entity hooks of the deployment NRN with `entity_name=deployment`: look for `status: pending/failed`. `needs CLI: listing the entity hook instances of an NRN` — no tool does it yet: only `np_read {entity: "entity_hook", id}` when the id is known; otherwise check the UI |
+| Traffic switch doesn't advance | `deployment:write` entity hook blocking | Same as above: look for hooks with `on: write` |
 
-# Consultar las actions del service
-np-api fetch-api "/service/<instance_id>/action?limit=10"
+#### Step 10c: When the deployment reaches `running` (healthy instances, 0% traffic)
 
-# Para cada action con status=failed, obtener los messages
-np-api fetch-api "/service/<instance_id>/action/<action_id>?include_messages=true"
-```
+**CRITICAL - TRAFFIC DOES NOT MOVE AUTOMATICALLY**: when the deployment reaches `running`, the new instances are running and healthy but have **0% traffic**. The previous version keeps 100%. Traffic **NEVER** moves by itself: the agent **MUST** move it explicitly with a patch to the deployment. Without this step the new version runs without receiving traffic.
 
-**Errores comunes:**
+This is the moment to decide the traffic switch strategy.
 
-| Sintoma | Causa probable | Diagnostico |
-|---------|---------------|-------------|
-| Queda en `creating_approval` y luego `cancelled` | Policies rechazan (coverage, vulns) | Revisar build quality, desplegar desde UI |
-| Queda en `creating_approval` con `auto_denied` | Policies rechazaron automaticamente | Revisar `policy_context.policies[]` del approval para ver que fallo |
-| Approval `pending` con `checklist.final_outcome: fail` | Fail retomable de checklist (modo checklist, `on_checklist_fail: pending`) | Leer los gates fallidos del run, arreglar la causa, cancelar y redeployar (paso 10a-CHK) |
-| Approval `expired` | Ventana de aprobacion expiro sin respuesta | Recrear deployment si es necesario |
-| Status `failed` sin messages | El agent no proceso la notificacion | Verificar notification channels y agent |
-| BackOff events en messages | Container crashea al iniciar | Revisar logs: health check path, puerto, variables de entorno |
-| Timeout en `deploying` | Health check no responde | Verificar `initial_delay_seconds`, puerto de la app |
-| `finalized` pero app no responde | App arranco pero tiene errores | Revisar logs de aplicacion via telemetry |
-| Queda en `pending`/`creating` sin progreso | Entity hook `before` bloqueando | `GET /entity_hook?nrn=<deployment_nrn>&entity_name=deployment` — buscar `status: pending/failed` |
-| Traffic switch no avanza | Entity hook `deployment:write` bloqueando | `GET /entity_hook?nrn=<deployment_nrn>&entity_name=deployment` — buscar hooks con `on: write` |
+**Ask the user:**
 
-#### Paso 10c: Cuando el deployment llega a `running` (instancias saludables, trafico en 0%)
+- **Option 1: "Gradual rollout with monitoring (Recommended)"**: move traffic in stages (10% → 50% → 100%) checking logs, metrics and health check at each step. Safer, catches problems before committing all traffic.
+- **Option 2: "Fast rollout to 100%"**: move all traffic at once. Faster, but problems hit all users immediately.
 
-**CRITICO - EL TRAFICO NO SE MUEVE AUTOMATICAMENTE**: Cuando el deployment llega a status `running`,
-las nuevas instancias estan corriendo y saludables, pero tienen **0% de trafico**. La version
-anterior sigue sirviendo el 100% del trafico. El trafico **NUNCA** se mueve solo — el agente
-**DEBE** moverlo explicitamente con un PATCH al deployment. Sin este paso, la nueva version
-queda corriendo pero sin recibir trafico.
+##### Option 1: Gradual rollout with monitoring
 
-Este es el momento de decidir la estrategia de traffic switch.
+Switch traffic in stages. At each stage:
 
-**Preguntar al usuario con AskUserQuestion:**
+1. **Move traffic to the percentage:** `np_patch {entity: "deployment", id: "<deployment_id>", body: {"strategy_data": {"desired_switched_traffic": <percentage>}}}`
+2. **Wait ~30 seconds** for traffic to settle
+3. **Check the health check**: needs CLI: HTTP GET to `https://<domain><health_check_path>` (the tools here can't fetch a URL). Ask the user to check it, or rely on logs and metrics.
+4. **Check logs for errors:** `np_logs {application_id: "<app_id>", scope_id: "<scope_id>", limit: 50}`; and `np_metrics {application_id, scope_id}` (`http.error_rate`, `http.response_time`)
+5. **Tell the user** the state of each stage before the next
 
-- **Opcion 1: "Despliegue gradual con monitoreo (Recomendado)"** - Mover trafico en etapas
-  (10% → 50% → 100%) verificando logs, metricas y health check en cada paso. Mas seguro,
-  permite detectar problemas antes de comprometer todo el trafico.
-- **Opcion 2: "Despliegue rapido al 100%"** - Mover todo el trafico de una vez. Mas rapido,
-  pero si hay problemas afectan a todos los usuarios inmediatamente.
+**Suggested stages:**
 
-##### Opcion 1: Despliegue gradual con monitoreo
+| Stage | Traffic | Check |
+|-------|---------|-------|
+| 1 | 10% | Health check + logs. If errors, ask whether to continue or roll back |
+| 2 | 50% | Health check + logs. Look for increased errors or latency |
+| 3 | 100% | Health check + logs. Full final check |
 
-Ejecutar el traffic switch en etapas. En cada etapa:
+**If problems appear at any stage**, tell the user and ask:
 
-1. **Mover trafico al porcentaje indicado:**
+- **Rollback**: patch with `{"strategy_data": {"desired_switched_traffic": 0}}`
+- **Continue anyway**: go to the next stage at the user's risk
 
-```bash
-action-api.sh exec-api --method PATCH --data '{"strategy_data":{"desired_switched_traffic":<porcentaje>}}' "/deployment/<deployment_id>"
-```
+##### Option 2: Fast rollout to 100%
 
-2. **Esperar ~30 segundos** para que el trafico se estabilice
+`np_patch {entity: "deployment", id: "<deployment_id>", body: {"strategy_data": {"desired_switched_traffic": 100}}}`
 
-3. **Verificar health check:**
+Check health check and logs once done.
 
-```bash
-WebFetch https://<domain><health_check_path>
-```
+#### Step 10d: After traffic switch to 100%: ask about finalization
 
-4. **Revisar logs buscando errores:**
+Once traffic is at 100% and the deployment is stable, **the previous version keeps running in parallel**. This allows instant rollback.
 
-```bash
-np-api fetch-api "/telemetry/application/<app_id>/log?scope_id=<scope_id>&limit=50"
-```
+**Ask the user:**
 
-5. **Informar al usuario** el estado de cada etapa antes de continuar a la siguiente
+- **Option 1: "Keep the rollback window (Recommended)"**: don't finalize. The previous version stays ~2 hours. If problems appear, rollback is instant from the UI or via the API (patch with `desired_switched_traffic: 0`). nullplatform finalizes automatically on expiry.
+- **Option 2: "Finalize now"**: destroy the previous version immediately. Only choose with full confidence in the deploy. **This action is irreversible.**
 
-**Etapas sugeridas:**
+If the user keeps the rollback window, tell them:
 
-| Etapa | Trafico | Verificacion |
-|-------|---------|-------------|
-| 1 | 10% | Health check + logs. Si hay errores, preguntar si continuar o rollback |
-| 2 | 50% | Health check + logs. Buscar incremento en errores o latencia |
-| 3 | 100% | Health check + logs. Verificacion final completa |
+1. The deployment stays `running` and is fully functional
+2. The previous version is cleaned up automatically in ~2 hours
+3. To roll back: the nullplatform UI, or patch the deployment with `{"strategy_data": {"desired_switched_traffic": 0}}`
 
-**Si se detectan problemas en cualquier etapa**, informar al usuario y preguntar:
+If the user chooses to finalize: `np_patch {entity: "deployment", id: "<deployment_id>", body: {"status": "finalizing"}}`
 
-- **Rollback**: `PATCH` con `{"strategy_data": {"desired_switched_traffic": 0}}`
-- **Continuar de todos modos**: Pasar a la siguiente etapa bajo riesgo del usuario
+#### Step 11: Post-deploy verification
 
-##### Opcion 2: Despliegue rapido al 100%
+When the deployment reaches `running` with 100% traffic (or `finalized`):
 
-Mover todo el trafico de una vez:
+##### 11a: Health check (if the scope is public)
 
-```bash
-action-api.sh exec-api --method PATCH --data '{"strategy_data":{"desired_switched_traffic":100}}' "/deployment/<deployment_id>"
-```
+If the scope has `capabilities.visibility.reachability: "public"` and `domain` is not null: needs CLI: HTTP GET to `https://<domain><health_check_path>` (the tools here can't fetch a URL). `<domain>` comes from `np_read {entity: "scope", id}` and `<health_check_path>` from `capabilities.health_check.path` (typically `/health`). Give the user the URL to check.
 
-Verificar health check y logs una vez completado.
+If it answers OK (e.g. `{"status":"ok"}`), the app runs correctly. If not, investigate logs and deployment messages.
 
-#### Paso 10d: Despues del traffic switch al 100% - Preguntar sobre finalizacion
+##### 11b: Application logs and metrics
 
-Una vez que el trafico esta al 100% y el deployment es estable, **la version anterior sigue
-corriendo en paralelo**. Esto permite rollback instantaneo.
+`np_logs {application_id: "<app_id>", scope_id: "<scope_id>", limit: 50}`; `np_metrics {application_id, scope_id}`
 
-**Preguntar al usuario con AskUserQuestion:**
+Check that there are no errors in the post-deploy logs.
 
-- **Opcion 1: "Mantener ventana de rollback (Recomendado)"** - No finalizar. La version anterior
-  se mantiene ~2 horas. Si hay problemas, el rollback es instantaneo desde la UI o via API
-  (PATCH con `desired_switched_traffic: 0`). Nullplatform finalizara automaticamente cuando expire.
-- **Opcion 2: "Finalizar ahora"** - Destruir la version anterior inmediatamente. Solo elegir si
-  se tiene total confianza en el deploy. **Esta accion es irreversible.**
+##### 11c: Compare with the previous deployment
 
-Si el usuario elige mantener la ventana de rollback, informar:
+If step 6c got the previous deployment's messages, compare:
 
-1. El deployment queda en status `running` y es completamente funcional
-2. La version anterior se limpiara automaticamente en ~2 horas
-3. Para rollback: ir a la UI de Nullplatform o hacer PATCH al deployment con
-   `{"strategy_data": {"desired_switched_traffic": 0}}`
+- Phase times (creating, waiting_for_instances, finalizing)
+- Count and type of events (probe failures, node scheduling, image pulls)
+- Any new or unexpected event absent in the previous deploy
 
-Si el usuario elige finalizar, proceder con:
-
-```bash
-action-api.sh exec-api --method PATCH --data '{"status":"finalizing"}' "/deployment/<deployment_id>"
-```
-
-#### Paso 11: Verificacion post-deploy
-
-Cuando el deployment llega a `running` con trafico al 100% (o a `finalized`):
-
-##### 11a: Verificar health check (si scope es publico)
-
-Si el scope tiene `capabilities.visibility.reachability: "public"` y `domain` no es null:
-
-```bash
-# Navegar el health check URL para verificar que la app responde
-WebFetch https://<domain><health_check_path>
-```
-
-Donde `<domain>` viene de `/scope/<scope_id>` y `<health_check_path>` viene de
-`capabilities.health_check.path` (tipicamente `/health`).
-
-Si responde OK (ej: `{"status":"ok"}`), informar que la app esta corriendo correctamente.
-Si no responde o da error, investigar logs y messages del deployment.
-
-##### 11b: Revisar logs y metricas aplicativas
-
-```bash
-# Consultar logs recientes de la aplicacion en el scope
-np-api fetch-api "/telemetry/application/<app_id>/log?scope_id=<scope_id>&limit=50"
-```
-
-Verificar que no haya errores en los logs post-deploy.
-
-##### 11c: Comparar con deployment anterior
-
-Si en el paso 6c se obtuvieron los messages del deployment anterior, comparar:
-
-- Tiempos de cada fase (creating, waiting_for_instances, finalizing)
-- Cantidad y tipo de eventos (probe failures, node scheduling, image pulls)
-- Cualquier evento nuevo o inesperado que no aparecia en el deploy anterior
-
-Informar al usuario si hay diferencias significativas.
+Tell the user about significant differences.
 
 ---
 
-### Prerequisito: asset_name en el scope
+### Prerequisite: asset_name on the scope
 
-**CRITICO**: Antes de crear un deployment, el scope DEBE tener `asset_name` configurado.
-Sin `asset_name`, la API retorna el error confuso: `"The scope and the release belongs to different applications"`.
+**CRITICAL**: before creating a deployment, the scope MUST have `asset_name` set. Without it the API returns the confusing error: `"The scope and the release belongs to different applications"`.
 
-Verificar con `GET /scope/<scope_id>` y si `asset_name` es `null`, hacer PATCH al scope primero.
+Check with `np_read {entity: "scope", id}` and if `asset_name` is `null`, patch the scope first.
 
-### Campos requeridos (POST /deployment)
+### Required fields (create deployment)
 
-- `scope_id` (number): ID del scope target
-- `release_id` (number): ID del release a desplegar
+- `scope_id` (number): target scope id
+- `release_id` (number): release to deploy
 
-### Campos opcionales
+### Optional fields
 
-- `application_id` (number): ID de la aplicacion (inferido del scope si no se envia)
-- `description` (string): Descripcion del deployment
+- `application_id` (number): application id (inferred from the scope if not sent)
+- `description` (string): deployment description
 
-### Body tipico
+### Typical body
 
 ```json
 {
@@ -694,68 +478,60 @@ Verificar con `GET /scope/<scope_id>` y si `asset_name` es `null`, hacer PATCH a
 }
 ```
 
-### Consultas previas (via /np-api)
+### Prior reads
 
-- Aplicacion: `np-api fetch-api "/application/<app_id>"`
-- Scopes: `np-api fetch-api "/scope?application_id=<app_id>"`
-- Builds: `np-api fetch-api "/build?application_id=<app_id>&status=success&sort=created_at:desc&limit=10"`
-- Releases: `np-api fetch-api "/release?application_id=<app_id>&build_id=<build_id>"`
-- Deployment activo: `np-api fetch-api "/deployment?scope_id=<scope_id>&sort=created_at:desc&limit=1"`
+- Application: `np_read {entity: "application", id}`
+- Scopes: `np_list {entity: "scope", filters: {application_id}}`
+- Builds: `np_list {entity: "build", filters: {application_id, status: "success", sort: "created_at:desc", limit: 10}}`
+- Releases: `np_list {entity: "release", filters: {application_id, build_id}}`
+- Active deployment: `np_list {entity: "deployment", filters: {scope_id, sort: "created_at:desc", limit: 1}}`
 
-### Respuesta
+### Response
 
-- `id`: ID del deployment creado
-- `status`: `pending` inicialmente
-- `scope_id`: ID del scope
-- `application_id`: ID de la aplicacion
-- `release_id`: ID del release
-- `deployment_group_id`: ID del grupo (si aplica)
+- `id`: created deployment id
+- `status`: `pending` initially
+- `scope_id`: scope id
+- `application_id`: application id
+- `release_id`: release id
+- `deployment_group_id`: group id (if applicable)
 
-### Verificar resultado
+### Verify
 
-```bash
-# Verificar estado del deployment
-np-api fetch-api "/deployment/<deployment_id>?include_messages=true"
+- Deployment state: `np_list {entity: "deployment", filters: {scope_id, include_messages: true}}`
+- If it failed, diagnose via service actions: `np_read {entity: "scope", id}` → `instance_id` → `np_list {entity: "service/action", params: {serviceId: "<instance_id>"}, filters: {limit: 10}}` → the failed action with `filters: {id, include_messages: true}`
 
-# Si fallo, diagnosticar via service actions
-np-api fetch-api "/scope/<scope_id>"
-# → instance_id
-np-api fetch-api "/service/<instance_id>/action?limit=10"
-np-api fetch-api "/service/<instance_id>/action/<action_id>?include_messages=true"
-```
+### Notes
 
-### Notas
-
-- **`asset_name` en el scope es OBLIGATORIO** para deployments. Sin el, da error confuso. Ver Paso 5
-- El deployment usa blue-green: crea nuevas instancias, cambia trafico, y limpia las viejas
-- Las actions del service muestran los pasos: `start-blue-green`, `switch-traffic`, `finalize-blue-green`
-- `status: finalized` significa que el proceso termino, pero revisar messages por errores
-- Si no hay builds exitosos, el usuario necesita triggear un build primero (fuera del scope de este skill)
-- Los deployments multi-scope crean un `deployment_group` que agrupa los deployments individuales
-- **Policies**: Si hay policies de la org (ej: coverage >= 80%, sin vulnerabilidades criticas), el deployment queda en `creating_approval` y requiere aprobacion manual por un canal externo (Slack, UI)
-- **La aprobacion de deployments es un proceso organizacional externo** (Slack, UI), pero el inicio post-aprobacion SI se puede hacer via `POST /approval/{id}/execute`
-- Assets tipicos: `docker-image-asset` (K8s, EC2), `lambda-asset` (serverless)
-- **Error "already a running deployment"**: Ver seccion de errores de deployment mas abajo
+- **`asset_name` on the scope is MANDATORY** for deployments. Without it, a confusing error. See step 5
+- A deployment is blue-green: creates new instances, switches traffic, cleans up the old ones
+- The service's actions show the steps: `start-blue-green`, `switch-traffic`, `finalize-blue-green`
+- `status: finalized` means the process ended, but check messages for errors
+- If there are no successful builds, the user must trigger a build first (outside this skill)
+- Multi-scope deployments create a `deployment_group` grouping the individual deployments
+- **Policies**: if the org has policies (e.g. coverage >= 80%, no critical vulnerabilities), the deployment stays in `creating_approval` and needs manual approval through an external channel (Slack, UI)
+- **Deployment approval is an external organizational process** (Slack, UI), but starting after approval is a tool call: `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user
+- Typical assets: `docker-image-asset` (K8s, EC2), `lambda-asset` (serverless)
+- **Error "already a running deployment"**: see the errors section below
 
 ---
 
-## @action POST /release
+## @action Create a release
 
-Crea un release a partir de un build. Un release es necesario para desplegar.
+Creates a release from a build. A release is needed to deploy.
 
-### Flujo obligatorio
+### Mandatory flow
 
-1. Obtener el build exitoso que se quiere desplegar (Paso 3 del flujo de deployment)
-2. Verificar si ya existe un release para ese build (Paso 4)
-3. Si no existe, crear uno con este endpoint
+1. Get the successful build to deploy (step 3 of the deployment flow)
+2. Check whether a release already exists for that build (step 4)
+3. If not, create one: `np_create {entity: "release", body}`
 
-### Campos requeridos
+### Required fields
 
-- `build_id` (number): ID del build a partir del cual crear el release
-- `application_id` (number): ID de la aplicacion
-- `status` (string): **OBLIGATORIO** - Debe ser `"active"`. Sin este campo la API retorna 400 con `"Missing parameter: status"`
+- `build_id` (number): build to create the release from
+- `application_id` (number): application id
+- `status` (string): **MANDATORY**: must be `"active"`. Without it the API returns 400 with `"Missing parameter: status"`
 
-### Body tipico
+### Typical body
 
 ```json
 {
@@ -765,165 +541,91 @@ Crea un release a partir de un build. Un release es necesario para desplegar.
 }
 ```
 
-### Ejemplo
+### Response
 
-```bash
-action-api.sh exec-api --method POST --data '{"build_id": 123, "application_id": 456, "status": "active"}' "/release"
-```
-
-### Respuesta
-
-- `id`: ID del release creado
+- `id`: created release id
 - `status`: `active`
-- `build_id`: ID del build asociado
-- `application_id`: ID de la aplicacion
-- `assets`: Lista de assets generados (docker-image-asset, lambda-asset, etc.)
+- `build_id`: associated build
+- `application_id`: application id
+- `assets`: generated assets (docker-image-asset, lambda-asset, etc.)
 
-### Errores comunes
+### Common errors
 
-| Error | Causa | Solucion |
+| Error | Cause | Solution |
 |-------|-------|----------|
-| 400 `Missing parameter: status` | No se envio `"status": "active"` en el body | Agregar `"status": "active"` al body |
+| 400 `Missing parameter: status` | `"status": "active"` was not sent | Add `"status": "active"` to the body |
 
 ---
 
-## @action POST /approval/{id}/execute
+## @action Start an approved deployment
 
-Inicia un deployment que ya fue aprobado. Si el deployment arranca solo al aprobarse o espera
-este endpoint depende del modo:
+Starts a deployment that was already approved. Whether the deployment starts by itself on approval or waits for this call depends on the mode:
 
-- **Modo policy**: un `auto_approved` (las policies pasaron) arranca solo; un `approved` (aprobo
-  una persona) queda en `execution_status: pending` esperando el execute.
-- **Modo checklist**: lo decide `definition.execution_trigger` de la spec, y el run read
-  (`GET /approval/{id}/checklist`) lo dice en `execution.on_approval`: `execute` → arranca solo;
-  `wait` → queda `pending` esperando el execute. Sin el campo en la spec, espera el execute.
+- **Policy mode**: an `auto_approved` (policies passed) starts by itself; an `approved` (a person approved) stays in `execution_status: pending` waiting for the execute.
+- **Checklist mode**: the spec's `definition.execution_trigger` decides, and the run read (`np_list {entity: "approval/checklist", params: {id}}`) reports it in `execution.on_approval`: `execute` → starts by itself; `wait` → stays `pending` waiting for the execute. Without the field in the spec, it waits for the execute.
 
-Un deployment que pertenece a un `deployment_group` no arranca por su propio approval: lo arranca
-el approval del grupo.
+A deployment that belongs to a `deployment_group` does not start from its own approval: the group's approval starts it.
 
-### Cuando usar
+The group's approval request is gated by the checklist actions of its deployments' scopes. If they all share one checklist action, the group has a regular checklist run with that action, covering only the deployments it gates (a deployment whose scope has no approval action is not evaluated). If they differ, the group has one composite run with an entry per action (read `specification_snapshot.specifications[]`; the request's `approval_action_id` is `null`): see rule 18 of `np-checklist`. A group whose scopes mix checklist actions and policy-mode actions is not supported: the group gets no checklist run, each checklist deployment runs its own, and the group cannot be approved until every checklist deployment finished approved, nor denied directly while a checklist deployment's run is open (cancel it instead). Configure the scopes of a group to use one mode.
 
-Cuando un approval tiene:
-- `status`: `approved` o `auto_approved`, y
-- `execution_status`: `pending` (aprobado, sin iniciar), `failed` (el callback fallo: se
-  reintenta con el mismo execute, en los dos modos) o `executing` que `can_execute` da como `true`
-  (lleva mas de 60 s: lo que lo ejecutaba se cayo a mitad del callback; tambien se puede cancelar
-  con `POST /approval/{id}/cancel`).
+**Tool:** `np_create {entity: "approval/execute", id: "<approval_id>"}` (no body). It is a write: confirm with the user first, and it goes through only if this connection's token allows it. `needs CLI: asking whether an approval can be executed` — no tool does it yet: work it out from the approval as described below.
 
-`GET /approval/{id}/can_execute` lo resuelve en una llamada: responde `{ can_execute, message }`,
-y con `false` + `"Approval is already executed"` el deployment ya arranco (`success`, o
-`executing` de menos de 60 s).
+### When it applies
 
-```bash
-np-api fetch-api "/approval/<approval_id>/can_execute"
-```
+When an approval has:
+- `status`: `approved` or `auto_approved`, and
+- `execution_status`: `pending` (approved, not started), `failed` (the callback failed: the same execute retries it, in both modes) or `executing` for which `can_execute` says `true` (over 60 s: whatever was running it died mid-callback; it can also be cancelled with `np_create {entity: "approval/cancel", id: "<approval_id>"}`).
 
-### Que hace
+The platform answers it in one call, `{ can_execute, message }`; `false` + `"Approval is already executed"` means the deployment already started (`success`, or `executing` for under 60 s). `needs CLI: asking whether an approval can be executed` — no tool does it yet: read `execution_status` and its age from the approval instead.
 
-- **No aprueba**: sobre un approval que no esta aprobado (`pending`) responde
-  `400 CANNOT_EXECUTE`: el cuerpo dice `The approval request cannot be executed`; el motivo lo da
-  `GET /approval/{id}/can_execute` → `message` (`Approval is not approved`).
-- **Un solo callback por approval**: toma la fila con compare-and-set (`pending` | `failed` |
-  `executing` vencido → `executing`) antes de mandar el callback. Si otro la tomo antes (otro
-  Start, un pipeline, el approve del reviewer), no manda nada y responde `200` con la fila como
-  esta.
-- **Idempotente**: con `success`, o `executing` de menos de 60 s, responde `200` con la fila como
-  esta, sin segundo callback. Repetir el execute no hace nada.
-- **Presupuesto de 10 s** para el callback entero. Termina `success` o `failed`; despues de un
-  timeout no reintenta (el PATCH pudo haber entrado) y queda `failed`, reintentable con otro
-  execute.
-- **`deployment_group`**: el approval del grupo se guarda apenas contesta el callback y los
-  hijos se actualizan despues, best-effort. Puede quedar el grupo `success` con los hijos
-  `approved` + `pending`: lo que arranca es el grupo, y su callback ya entro.
+### What it does
 
-### Flujo obligatorio
+- **It does not approve**: on a non-approved (`pending`) approval it answers `400 CANNOT_EXECUTE`: the body says `The approval request cannot be executed`; the reason is the `message` of the can-execute check above (`Approval is not approved`).
+- **One callback per approval**: it takes the row with compare-and-set (`pending` | `failed` | stale `executing` → `executing`) before sending the callback. If someone else took it first (another Start, a pipeline, the reviewer's approve), it sends nothing and answers `200` with the row as is.
+- **Idempotent**: with `success`, or `executing` for under 60 s, it answers `200` with the row as is, with no second callback. Repeating the execute does nothing.
+- **10 s budget** for the whole callback. It ends `success` or `failed`; after a timeout it does not retry (the PATCH may have gone through) and stays `failed`, retryable with another execute.
+- **`deployment_group`**: the group's approval is saved as soon as the callback answers and the children are updated afterwards, best-effort. The group can be `success` with the children `approved` + `pending`: what starts is the group, and its callback already went in.
 
-1. Consultar el approval del deployment:
+### Flow
 
-```bash
-np-api fetch-api "/approval?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>%3Anamespace%3D<ns_id>%3Aapplication%3D<app_id>%3Ascope%3D<scope_id>%3Adeployment%3D<deployment_id>"
-```
-
-2. Obtener el `id` del approval de la respuesta
-3. Verificar con `GET /approval/{id}/can_execute` que `can_execute` sea `true` (ver "Cuando usar")
-4. Confirmar con el usuario que quiere iniciar el deployment
-5. Ejecutar POST /approval/{id}/execute
-
-### Campos requeridos
-
-No requiere body. Solo el ID del approval en la URL.
-
-### Ejemplo
-
-```bash
-action-api.sh exec-api --method POST --data '{}' "/approval/<approval_id>/execute"
-```
-
-### Verificar resultado
-
-Despues de ejecutar, consultar el approval nuevamente:
-
-```bash
-np-api fetch-api "/approval/<approval_id>"
-```
-
-Verificar `execution_status`: `executing` → `success` (arranco) o `failed` (el callback fallo o
-se paso de los 10 s; se reintenta con el mismo execute).
-Luego monitorear el deployment normalmente (Paso 10b/10c del flujo de deployment).
+1. Read the deployment's approval:
+   `np_list {entity: "approval", filters: {nrn: "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>:scope=<scope_id>:deployment=<deployment_id>"}}`
+2. Take the approval `id`
+3. Check from `status` and `execution_status` that it can be executed (see "When it applies"; `can_execute` has no tool)
+4. Confirm with the user, then start it: `np_create {entity: "approval/execute", id: "<approval_id>"}`
+5. Verify afterwards: `np_read {entity: "approval", id: "<approval_id>"}`; `execution_status`: `executing` → `success` (started) or `failed` (the callback failed or passed the 10 s; retried with the same execute). Then monitor the deployment (step 10b/10c).
 
 ---
 
 ## Error: "already a running deployment"
 
-Al intentar crear un nuevo deployment con `POST /deployment`, si el scope ya tiene un deployment
-en status `running` (con trafico activo), la API retorna error 400:
+When creating a deployment, if the scope already has a deployment in `running` (with active traffic), the API returns a 400:
 
 ```
 "already a running deployment"
 ```
 
-### Causa
+### Cause
 
-El scope tiene un deployment previo que no fue finalizado. Nullplatform solo permite un deployment
-activo por scope. Antes de crear uno nuevo, se debe finalizar el anterior.
+The scope has a previous deployment that was not finalized. nullplatform allows only one active deployment per scope. The previous one must be finalized before creating a new one.
 
-### Solucion
+### Solution
 
-1. Identificar el deployment en status `running`:
+1. Find the deployment in `running`: `np_list {entity: "deployment", filters: {scope_id: "<scope_id>", status: "running"}}`
+2. Confirm with the user that they want to finalize the previous deployment (this destroys the old version and removes instant rollback)
+3. Finalize it: `np_patch {entity: "deployment", id: "<old_deployment_id>", body: {"status": "finalizing"}}`
+4. Wait until the old deployment reaches `status: finalized`: `np_read {entity: "deployment", id: "<old_deployment_id>"}`
+5. Then create the new deployment normally
 
-```bash
-np-api fetch-api "/deployment?scope_id=<scope_id>&status=running"
-```
+### Important note
 
-2. Confirmar con el usuario que desea finalizar el deployment anterior (esto destruye la version
-   vieja y elimina la posibilidad de rollback instantaneo)
-
-3. Finalizar el deployment anterior:
-
-```bash
-action-api.sh exec-api --method PATCH --data '{"status":"finalizing"}' "/deployment/<old_deployment_id>"
-```
-
-4. Esperar a que el deployment anterior llegue a `status: finalized`:
-
-```bash
-np-api fetch-api "/deployment/<old_deployment_id>"
-```
-
-5. Una vez finalizado, crear el nuevo deployment normalmente con `POST /deployment`
-
-### Nota importante
-
-Si el deployment anterior esta en status `running` con trafico al 100%, finalizarlo es seguro
-siempre y cuando la nueva version ya este lista para desplegar. La finalizacion destruye las
-instancias de la version vieja, asi que asegurarse de que el usuario entiende que pierde la
-posibilidad de rollback instantaneo
+If the previous deployment is `running` with 100% traffic, finalizing is safe as long as the new version is ready to deploy. Finalizing destroys the old version's instances, so make sure the user understands they lose instant rollback.
 
 ---
 
-### Contexto cross-entity (np-lake)
+### Cross-entity context (lake)
 
-Query unico que muestra el estado completo de deployments con scope, release y build:
+One query shows the full state of deployments with scope, release and build:
 
 ```sql
 SELECT d.id AS deploy_id, d.status AS deploy_status, d.created_at,
@@ -934,22 +636,22 @@ JOIN core_entities_scope AS s FINAL ON d.scope_id = s.id
 LEFT JOIN core_entities_release AS r FINAL ON d.release_id = r.id
 LEFT JOIN core_entities_build AS b FINAL ON r.build_id = b.id
 WHERE d._deleted = 0 AND s._deleted = 0
-AND d.nrn LIKE '%application={app_id}%'
+AND d.nrn LIKE {app_pattern:String}
 ORDER BY d.created_at DESC LIMIT 10
 ```
 
-Este query reemplaza 4+ API calls secuenciales (deployment → scope → release → build).
+with `params: {app_pattern: "%application=<app_id>%"}`. This replaces 4+ sequential API calls (deployment → scope → release → build).
 
-### Audit de deployments (np-lake)
+### Deployment audit (lake)
 
-Quien creo o modifico deployments:
+Who created or changed deployments:
 
 ```sql
 SELECT entity_id, user_email, method, url, date
 FROM audit_events
 WHERE entity = 'deployment' AND method = 'POST'
-AND nrn LIKE '%application={app_id}%'
+AND nrn LIKE {app_pattern:String}
 ORDER BY date DESC LIMIT 20
 ```
 
-`audit_events` no tiene `_deleted` ni necesita `FINAL` (tabla append-only).
+`audit_events` has no `_deleted` and needs no `FINAL` (append-only table).

@@ -10,7 +10,7 @@ Nothing here is specific to one client: every value is asked or discovered for t
 
 - A **GitHub App installed on the GitHub organization that owns the repository**, with permission to
   dispatch workflows (`actions: write`) on that repository. nullplatform uses its `installation_id`.
-  Setup: `docs/providers/supported-integrations/code-repository/github-configuration` in the docsite.
+  Setup: `np_docs_search {query: "github-configuration provider"}` (code-repository integrations).
 - A workflow file in that repository, on the reference the channel will point at, that declares
   `workflow_dispatch` with one **string** input for the notification context (see *Workflow contract*).
 - The service specification the channel will filter on, or at least its final slug.
@@ -19,17 +19,15 @@ Nothing here is specific to one client: every value is asked or discovered for t
 
 | Need | Source | How to use it |
 |------|--------|---------------|
-| `installation_id`, GitHub org | `/np-api fetch-api "/provider?nrn=<nrn>&limit=100"`, then `/provider/<id>` for each provider whose specification is `github-configuration` (list results carry `attributes: null`; the read has them) → `attributes.setup.installation_id`, `attributes.setup.organization` | Offer each pair as an option: `<organization> (installation <id>)`. Walk up the NRN (account → organization) if the exact NRN has none |
-| Repository, reference, workflow, installation | Existing `github` channels in the NRN: `/np-api fetch-api "/notification/channel?nrn=<nrn>&status=active&limit=100"` filtered by `type == "github"` | Offer `Same as channel <id>: <account>/<repository>@<reference>, <workflow_id>` — picking it fills all five fields at once |
-| Default branch, branch list | `gh repo view <account>/<repository> --json defaultBranchRef` / `gh api repos/<account>/<repository>/branches` | Default branch as `(Recommended)` option for `reference` |
-| Workflow files | `gh api "repos/<account>/<repository>/contents/.github/workflows?ref=<reference>"` then read each file and keep the ones containing `workflow_dispatch` | Options for `workflow_id`; show the input name the workflow declares |
-| Specifications | `/np-api fetch-api "/service_specification?nrn=<nrn>&show_descendants=true"` | Options for the filter (slug, name, id) |
+| `installation_id`, GitHub org | `np_list {entity: "provider", filters: {nrn: "<nrn>", specification_slug: "github-configuration", limit: 100}}`, then `np_read {entity: "provider", id}` for each (list results carry `attributes: null`; the read has them) → `attributes.setup.installation_id`, `attributes.setup.organization` | Offer each pair as an option: `<organization> (installation <id>)`. Walk up the NRN (account → organization) if the exact NRN has none |
+| Repository, reference, workflow, installation | Existing `github` channels in the NRN: `np_list {entity: "notification/channel", filters: {nrn: "<nrn>", type: "github"}}`, keep `status` active | Offer `Same as channel <id>: <account>/<repository>@<reference>, <workflow_id>` — picking it fills all five fields at once |
+| Default branch, branch list, workflow files | needs CLI: `gh` (`gh repo view`, `gh api repos/<owner>/<repo>/branches`, `.../contents/.github/workflows`) | Not reachable here. Offer the values from existing channels plus "Other"; the user can paste the output of those commands |
+| Specifications | `np_list {entity: "service_specification", filters: {nrn: "<nrn>"}}` (also try the parent NRNs) | Options for the filter (slug, name, id) |
 
-If `gh auth status` fails, ask the same questions with "Other" only and warn that the existence checks are
-skipped. If `gh` is authenticated but the repository returns 403/404, say so: the user may need another
-account, VPN or an IP allow-list exception; do not guess the values.
+The existence checks are skipped with a warning, unless the user runs the `gh` commands and reports back. Do not
+guess the values.
 
-## Batch 2 — GitHub questions (`AskUserQuestion`, up to 4 per call)
+## Batch 2 — GitHub questions (up to 4 per call)
 
 Ask in this order; each answer narrows the next lookup.
 
@@ -37,19 +35,20 @@ Ask in this order; each answer narrows the next lookup.
    by existing github channels, "Other" (user types `owner` and `installation_id`). The GitHub owner is not
    necessarily the nullplatform organization name, and a client can have more than one GitHub org: never
    assume.
-2. **Repository** — options: repositories used by existing github channels in the NRN, "Other". When a
-   repository is typed, confirm it exists with `gh repo view` before continuing.
-3. **Reference (branch or tag)** — options: the repository default branch `(Recommended)`, references used
-   by existing channels for this NRN (clients often map one branch per account/environment), "Other".
-4. **Workflow file** — options: the `workflow_dispatch` workflows found at that reference (file name plus
-   its input name), "Other". Store the exact file name including extension; GitHub also accepts the
-   numeric workflow id but the file name is what people recognise.
+2. **Repository** — options: repositories used by existing github channels in the NRN, "Other". A typed
+   repository cannot be confirmed from here (needs CLI: `gh repo view`); ask the user to confirm it exists.
+3. **Reference (branch or tag)** — options: references used by existing channels for this NRN (clients often
+   map one branch per account/environment), the repository default branch if the user knows it, "Other".
+4. **Workflow file** — options: workflows used by existing channels, "Other". Store the exact file name
+   including extension; GitHub also accepts the numeric workflow id but the file name is what people
+   recognise.
 
 If the user picked "Same as channel <id>" in question 1, skip 2–4 and show the five values for confirmation.
 
 ## Validation before confirmation
 
-Run what `gh` allows and report each line as PASS/WARN/FAIL:
+needs CLI: `gh`. These checks run on the user's machine; give the user the commands (or ask them to confirm
+each point) and report each line as PASS/WARN/FAIL/SKIP:
 
 ```bash
 gh repo view <account>/<repository> --json name,defaultBranchRef               # repo reachable
@@ -59,7 +58,7 @@ gh api "repos/<account>/<repository>/contents/.github/workflows/<workflow_id>?re
 gh api "repos/<account>/<repository>/actions/workflows" --jq '.workflows[] | select(.path | endswith("<workflow_id>")) | .state'   # active, not disabled
 ```
 
-What cannot be verified from here, say explicitly: that the GitHub App behind `installation_id` is installed
+What cannot be verified at all from here, say explicitly: that the GitHub App behind `installation_id` is installed
 on **this** repository (only the client's GitHub org admin or an installation token can list that), and that
 the workflow's secrets/variables are configured. Both show up later as "204 delivered, nothing ran".
 
@@ -100,15 +99,16 @@ Variants:
   routes by `notification.service.specification.slug` (the **service** spec — `notification.specification`
   is the *action* spec, e.g. `create-<slug>`, and is the wrong key to route on).
 
-Create with:
+Create with (a write: goes through only if this connection's token allows it; confirm with the user first):
 
 ```
-/np-api fetch-api "POST /notification/channel" with body: <channel-json>
+np_create {entity: "notification/channel", body: <channel-json>}
 ```
 
 ## Workflow contract (what the repository must implement)
 
-Print this after creating the channel; it is what the client's workflow has to satisfy.
+Print this after creating the channel; it is what the client's workflow has to satisfy. It is content for the
+user's repository: the agent returns it, it does not run it.
 
 1. **Trigger:** `on: workflow_dispatch: inputs: <name>: {type: string, required: true}`. nullplatform
    sends the whole notification JSON in that input (the usual name is `context`). The payload must fit
@@ -143,8 +143,8 @@ the client's decision and the skill does not impose one.
 
 ## Debugging a github channel
 
-`/notification/<id>/result` shows GitHub's HTTP response. `204` means GitHub accepted the dispatch and no more.
-Then, in GitHub:
+Read the notification with its results: `np_read {entity: "notification", id: "<notification-id>", filters: {include_results: true}}` (or `np_list {entity: "notification", filters: {nrn, include_results: true}}`). The result shows GitHub's HTTP response. `204` means GitHub accepted the dispatch and no more.
+Then, in GitHub (needs CLI: `gh`; the user runs these or looks in the Actions tab and reports):
 
 ```bash
 gh run list -R <account>/<repository> --workflow <workflow_id> --branch <reference> --limit 20 \
@@ -154,11 +154,11 @@ gh run view <run-id> -R <account>/<repository> --log | grep -E 'Error|failed|np 
 
 | Finding | Meaning | Action |
 |---------|---------|--------|
-| No run at the dispatch minute | GitHub dropped it: Actions disabled, workflow disabled, concurrency group, App not installed on the repo, rate limit | Fix in GitHub, then `/np-notification-manager resend <notification-id> <channel-id>` |
+| No run at the dispatch minute | GitHub dropped it: Actions disabled, workflow disabled, concurrency group, App not installed on the repo, rate limit | Fix in GitHub, then `resend <notification-id> <channel-id>` |
 | Run failed | The handler failed; nullplatform only knows if the run PATCHed the action | Read the run log; resending repeats the failure until the workflow is fixed |
 | Run queued | Self-hosted runner down | Do not resend; each resend queues another run |
 | Run succeeded, service still pending | The run never called `np service-action exec` / `update` on this action (wrong token, wrong account branch) | Check the step that reports back and which `NULLPLATFORM_API_KEY` it used |
 | Service `updated_at` seconds after `created_at` and never again | Nothing ever reported back | Same as above |
 
-Related: in the troubleshooting KB, *service-actions.md* ("204 but the service stays creating") and
+Related: in the troubleshooting knowledge, *service-actions.md* ("204 but the service stays creating") and
 *notifications.md* (entity hooks on `workflow_dispatch`, payload size `422`).

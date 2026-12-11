@@ -4,23 +4,21 @@ Metadata and metadata specifications for entities. Also known as **Catalog** in 
 official documentation (rebranding). The catalog system allows attaching structured
 and reusable metadata to entities (applications, builds, namespaces).
 
-These endpoints live in the `metadata.nullplatform.io` microservice and are accessed via the
-public API with the `/metadata/` prefix.
-
-**IMPORTANT**: All endpoints in this file require the `/metadata/` prefix in the URL.
-Example: to reach `metadata.nullplatform.io/metadata_specification` use
-`np-api fetch-api "/metadata/metadata_specification?..."`.
+These endpoints live in the metadata microservice; the server routes the
+entities `metadata` and `metadata/metadata_specification` there. Never build its
+URL by hand. (Not to be confused with the catalog knowledge surface: `skills/np-catalog`.)
 
 ---
 
-## @endpoint /metadata/metadata_specification
+## @endpoint metadata/metadata_specification (list)
 
 Gets the formal metadata schema for an entity at a specific NRN.
 Returns the required fields, types, enums, and descriptions defined by the organization.
+Tool: `np_list {entity: "metadata/metadata_specification", filters: {entity, nrn, merge}}`.
 
 ### Parameters
 - `entity` (query, required): Entity type (`application`, `build`, `namespace`, etc.)
-- `nrn` (query, required): Context NRN (URL-encoded). Can be at namespace, account, or organization level.
+- `nrn` (query, required): Context NRN. Can be at namespace, account, or organization level.
 - `merge` (query, optional): `true` to merge inherited specifications from upper NRN levels
 
 ### Response
@@ -61,10 +59,7 @@ Returns the required fields, types, enums, and descriptions defined by the organ
 - **← from build metadata**: Used to validate build metadata
 
 ### Example
-```bash
-# Metadata specification for applications in a namespace
-np-api fetch-api "/metadata/metadata_specification?entity=application&nrn=organization%3D1%3Aaccount%3D2%3Anamespace%3D3&merge=true"
-```
+`np_list {entity: "metadata/metadata_specification", filters: {entity: "application", nrn: "organization=1:account=2:namespace=3", merge: true}}`
 
 ### Catalog Properties in the schema
 
@@ -76,7 +71,7 @@ in the UI (Catalog system):
 | `visibleOn` | Controls where the field is shown in the UI | `["create", "read", "update", "list"]` |
 | `tag` | Enables the field as a tag/filter in dashboards | `true` or `"custom_tag_name"` |
 | `uiSchema` | Override of the automatic form layout | `{"ui:widget": "textarea"}` |
-| `links` | Renders dedicated resource blocks | See official docs |
+| `links` | Renders dedicated resource blocks | See official docs (`np_docs_search {query: "catalog links", section: "catalog"}`) |
 
 **`visibleOn` values:**
 - `create`: visible when creating the entity
@@ -90,28 +85,31 @@ in the UI (Catalog system):
 - `namespace`: namespace metadata
 
 ### Notes
-- The `nrn` in the query param must be URL-encoded (`:` → `%3A`, `=` → `%3D`)
 - Schema fields are **organization-specific**: each org defines its own fields
 - `merge=true` combines specifications from all NRN levels (org + account + namespace)
 - The `schema` field follows JSON Schema draft-07 format
 - `required` indicates mandatory fields when creating the entity
 - `enum` in properties defines valid values (shown as dropdowns in the UI)
 - If `results` is empty, the organization doesn't require metadata for that entity
-- **Catalog vs Metadata**: "Catalog" is the new name in official documentation; the API still uses `/metadata/` as prefix
+- **Catalog vs Metadata**: "Catalog" is the new name in official documentation; the API still uses `metadata`
 - Fields with `tag: true` are indexed and allow fast filtering in the UI
 - `visibleOn` is key to controlling which fields appear in each UI context
 
 ---
 
-## @endpoint /metadata/{entity}/{id}
+## @endpoint metadata (read)
 
-Reads (`GET`) or updates (`PATCH`) metadata values of a specific entity.
+Reads or updates metadata values of a specific entity.
+
+- Read: `np_read {entity: "metadata", params: {entity: "application", id: "4"}}`
+- Update (merge, write): `np_patch {entity: "metadata", params: {entity: "application", id: "4"}, body: {…}}`.
+  Goes through only if this connection's token allows it; show the user the body and confirm first.
 
 ### Parameters
 - `entity` (path, required): Entity type (`application`, `build`, `namespace`)
 - `id` (path, required): Entity ID
 
-### Response (GET)
+### Response (read)
 ```json
 {
   "application": {
@@ -124,7 +122,7 @@ Reads (`GET`) or updates (`PATCH`) metadata values of a specific entity.
 }
 ```
 
-### Body (PATCH)
+### Body (patch)
 One key per metadata specification (`metadata` field of the spec), whose value must
 validate against that spec's `schema`:
 
@@ -138,32 +136,22 @@ validate against that spec's `schema`:
 Returns `200` with the entity's full metadata after the update.
 
 ### Example
-```bash
-# Read application metadata
-np-api fetch-api "/metadata/application/4"
-
-# Read metadata for multiple entities by ID
-np-api fetch-api "/metadata/application?id=123,456,789"
-
-# Update metadata values (fetch-api is GET-only; PATCH needs a bearer token)
-curl -X PATCH "https://api.nullplatform.com/metadata/application/4" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"finops":{"compute_cost":700}}'
-```
+- Read application metadata: `np_read {entity: "metadata", params: {entity: "application", id: "4"}}`
+- Read metadata for multiple entities by ID in one call: `needs CLI: reading the metadata of several entities at once` — no tool does it yet; read each entity.
+- Update: `np_patch {entity: "metadata", params: {entity: "application", id: "4"}, body: {finops: {compute_cost: 700}}}`
 
 ### Notes
-- Application metadata is also included in `GET /application/{id}` (`metadata` field)
-- But the list `GET /application` does NOT include metadata - requires individual fetch or using this endpoint
-- **`PATCH` merges per top-level key**: keys absent from the body are left untouched, but a
+- Application metadata is also included in `np_read application` (`metadata` field)
+- But the `application` list does NOT include metadata - requires an individual read
+- **The patch merges per top-level key**: keys absent from the body are left untouched, but a
   key present in the body is *replaced whole*, not deep-merged. To change one field, send
   the whole document for that key — otherwise the omitted siblings are lost, and the request
   fails outright if the spec lists them under `required`
-- **The path needs the `entity` segment.** `PATCH /metadata/{id}` returns
-  `404 Route PATCH:/{id} not found`
-- **`np metadata create` is create-only**, not an upsert: it returns
-  `400 FST_ERR_VALIDATION` / `Metadata for entity "X" with ID "Y" and metadata "Z" already
-  exists` when the key is already set. The CLI exposes no update verb (`np metadata` has only
-  `create` and `read`), so updating a value requires this `PATCH`
+- **The path needs the `entity` segment**: pass both `entity` and `id` in `params`. Without it the
+  API answers `404 Route PATCH:/{id} not found`
+- **Creating a value for a spec key that is already set** fails with `400 FST_ERR_VALIDATION`
+  / `Metadata for entity "X" with ID "Y" and metadata "Z" already exists` (create is not an
+  upsert; the CLI `np metadata` only had `create` and `read`). To change a value use the patch above
 - A payload whose top-level keys are not registered specs for that entity fails with
   `400` / `body must NOT have additional properties`. Watch for passing a spec's *inner*
   value instead of the `{<spec_key>: {...}}` envelope

@@ -18,8 +18,8 @@ Every new approval request records the `mode` it was evaluated under:
 
 - `mode` records how the request was evaluated, not who decided it. A policy request sent to a person stays `policy`.
 - Rows stored before every request recorded a mode keep `mode: null`.
-- `GET /approval?mode=` filters by `policy`, `checklist` or `manual`. Any other value is ignored, and the list comes back
-  unfiltered.
+- The API can filter the list of requests by `mode`: `policy`, `checklist` or `manual`. Any other value is ignored, and the list comes back
+  unfiltered. `np_list {entity: "approval"}` does not send `mode` (`needs CLI`): keep the rows by their `mode` field.
 - Read `mode` as the field. A request that is not `checklist` is not necessarily `policy`.
 
 ## One action, one mode
@@ -28,7 +28,7 @@ An approval action runs on a checklist **or** on policies, never both.
 
 - Linking a specification to an action that still has policies fails with `409`.
 - Attaching a policy to an action that has a specification fails with `409`.
-- The link itself: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/action-association.md`.
+- The link itself: `docs/operations/action-association.md`.
 
 Moving an action from policies to a checklist is not an API operation of this skill. For an action managed with Terraform,
 follow the provider's guide:
@@ -88,7 +88,7 @@ Other rules of a group:
   policies of its deployments' actions.
 - A group whose deployments have no approval request at all is refused with `400` and a title that starts "The deployment
   group has no approval requests for its deployments": create the deployments' approvals first. A dry run does not refuse it: with `auto` or `policy` it previews no checklist;
-  with `checklist`, the script's default, it answers `400` ("could not be honoured").
+  with `checklist`, the mode this skill sends, it answers `400` ("could not be honoured").
 - A run covers only the deployments a checklist action gates. With one action, the run's `deployments` and
   `deployment_group.deployments` list only those, and `deployment_group.deployments_amount` counts them; the request still
   lists the whole group. A deployment whose scope has no approval action is not evaluated, and an item that runs once per
@@ -97,7 +97,7 @@ Other rules of a group:
   and `expired` children do not). A group with one action gets a run born `resolved` with `final_outcome: fail` and
   `outcome_reason: child_denied`: its items are closed and nothing is dispatched. In a composite run only that entry starts
   failed.
-- Items reach their deployment as described in "One item per deployment" in `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md`.
+- Items reach their deployment as described in "One item per deployment" in `docs/concepts/item-types.md`.
 
 ### The composite run
 
@@ -112,7 +112,7 @@ A composite run reads as one flat run with these differences from a regular one:
 - `specification_snapshot.specifications[]` lists the entries: `id` (`s1`, `s2`, …), `action_id`,
   `specification {id, name, version}`, `deployment_ids`, `label`, and the entry's own `aggregate_status`, `final_outcome` and
   `outcome_reason`.
-- Every item id carries the entry prefix `s<n>__` at every depth, in the run read, events, logs and item routes
+- Every item id carries the entry prefix `s<n>__` at every depth, in the run read, events, logs and every operation on an item
   (`s1__security_signoff`; a child of a per-deployment item is `s1__security_signoff__501`). An id with no prefix, or with an
   unknown one, is refused with `400` "The checklist specification ID is not valid".
 - `action_config.on_checklist_fail` is the effective one across the entries, and `action_config.specifications[]` lists each
@@ -132,21 +132,21 @@ How the entries combine:
 - All entries approved: the run approves, with `approve_with_override` when any entry needed an override.
 - The run expires on the shortest `time_to_reply` among the entries' actions.
 
-Reading the run and the entries' fields: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/runs-inspection.md`.
+Reading the run and the entries' fields: `docs/operations/runs-inspection.md`.
 
 **Previewing a group.** A group with an action of its own previews as that action. One gated by its children's actions needs
 `entity` `deployment_group` and its `entity_id`, which is how the API finds the children; without the id no action matches. It follows the same shape rule as a real group: one checklist action previews as that action, two or more as the
 composite run (no single action, `action_config.specifications[]`, entry-prefixed item ids in `preview.items[]`), and policies
 only, nothing, or a mix have no checklist to preview: with `auto` or `policy` the answer is the "no checklist" one, and with
-`checklist` (the script's default) it is `400` "could not be honoured". Under `policy` no group previews a checklist. A
+`checklist` (the mode this skill sends) it is `400` "could not be honoured". Under `policy` no group previews a checklist. A
 checklist child whose action is gone fails the preview with `400` "There is not a action for the given parameters", as the
 create does. For a composite run, a `context` that carries `deployments[]` is used as
 sent, and otherwise the group's own is built. Any other checklist preview uses a `context` you send as sent, except that a
 group gated by one checklist action cuts its `deployments[]` to the deployments that action gates. A policy preview ignores a
 sent `context` and builds one from the entity, so it needs `entity_id`. Include `deployments[]` (each with its
 `scope`) when an item fans out per deployment. To see what an entry's action would decide now, dry-run the action (`specification_snapshot.specifications[].action_id`)
-against the run's `context_snapshot` with `deployments` cut down to the entry's `deployment_ids`. The script and its flags:
-`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/specifications-crud.md`.
+against the run's `context_snapshot` with `deployments` cut down to the entry's `deployment_ids`. The call and its body:
+`docs/operations/specifications-crud.md`.
 
 ### A group that mixes checklists and policies
 
@@ -171,7 +171,9 @@ start.
 
 ## Choose what a failed run does (`on_checklist_fail`)
 
-`on_checklist_fail` is a field of the approval action: `PATCH /approval/action/{id}` with `deny`, `pending` or `manual`. The
+`on_checklist_fail` is a field of the approval action, set to `deny`, `pending` or `manual`
+(`np_patch {entity: "approval/action", id, body: {on_checklist_fail}}`; in Terraform, the `on_checklist_fail` argument of
+`nullplatform_approval_action`). It is a write: it goes through only if this connection's token allows it, with the user's OK. The
 run read shows it as `action_config.on_checklist_fail`. It is the only field checklist mode reads for a failure;
 `on_policy_fail` and `on_policy_success` do nothing here. Absent or `null` reads `pending`.
 
@@ -185,10 +187,10 @@ run read shows it as `action_config.on_checklist_fail`. It is the only field che
   that deployed can read each failed gate's `query`, compare it with `context_snapshot`, fix the code and redeploy.
 - Choose `manual` when the requester can never resolve the failure alone, such as "deploys only from the CI key".
 - Choose `deny` for checklists that should never involve a human.
-- A manual review is decided by a reviewer's approve or deny reply: the direct reply a checklist-mode request accepts. What the review does afterwards: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/request-lifecycle.md`.
+- A manual review is decided by a reviewer's approve or deny reply: the direct reply a checklist-mode request accepts. What the review does afterwards: `docs/operations/request-lifecycle.md`.
 - A clean pass is never symmetric with a failure: it lands the request `auto_approved` (`approved` after an override). Whether
   the approved action then starts is the next section.
-- Linking a specification to an action seeds a missing `on_checklist_fail`: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/action-association.md`.
+- Linking a specification to an action seeds a missing `on_checklist_fail`: `docs/operations/action-association.md`.
 
 ## Choose what starts the approved action (`execution_trigger`)
 
@@ -196,7 +198,7 @@ run read shows it as `action_config.on_checklist_fail`. It is the only field che
 
 | `execution_trigger` | The approved action starts |
 |---|---|
-| `explicit` (default; absent or `null` reads the same) | When someone starts it: **Start deployment**, **Create scope** or **Apply changes** in the UI, or `POST /approval/{id}/execute` |
+| `explicit` (default; absent or `null` reads the same) | When someone starts it: **Start deployment**, **Create scope** or **Apply changes** in the UI, or `np_create {entity: "approval/execute", id, body: {}}` (with the user's OK) |
 | `automatic_approval` | On its own when no person or external system took part in the run (`automatic_run`, below). Otherwise it waits, as with `explicit` |
 | `any_approval` | On its own on any approval: the run resolving `approve` or `approve_with_override`, or a reviewer approving the manual review |
 
@@ -209,7 +211,7 @@ run read shows it as `action_config.on_checklist_fail`. It is the only field che
 - The run reads the trigger from its snapshot. To change it, publish a new version and point the action at it; it applies to
   the runs created afterwards.
 - `execution` on the run read (`trigger`, `automatic_run`, `on_approval`) says what an approval will do, and after the run
-  resolves, what it did: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/request-lifecycle.md`.
+  resolves, what it did: `docs/operations/request-lifecycle.md`.
 
 ### `automatic_run`: did a person or an external system take part?
 

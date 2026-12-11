@@ -1,64 +1,47 @@
 # Idempotency Pattern
 
-**Regla de oro**: antes de crear un action item, **siempre** buscar por una `metadata.<key>` que identifique unívocamente el problema. Esto evita duplicados cuando el agente corre múltiples veces.
+**Golden rule**: before creating an action item, **always** search by a `metadata.<key>` that uniquely identifies the problem. This avoids duplicates when the agent runs several times.
 
-## Pattern básico
+## Basic pattern
 
-```bash
-# 1. Buscar por metadata key (status filtra a "vivos")
-EXISTING=$(${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/search_action_items_by_metadata.sh \
-  --nrn "organization=1" \
-  --metadata-key "cve_id" \
-  --metadata-value "CVE-2024-1234")
+1. Search by metadata key among the live states:
+   `np_list {entity: "action_item", filters: {nrn: "organization=1", status_not_in: "resolved,rejected,closed", limit: 100}}`
+   The list cannot filter on `metadata.*`: from the result, take the items whose `metadata.cve_id` equals `CVE-2024-1234` exactly, paging with `offset` until `pagination.total` is covered.
+2. None found → confirm with the user, then create (needs this connection's token to allow it):
+   `np_create {entity: "action_item", body: {nrn: "organization=1", title: "CVE-2024-1234 in lodash", category_slug: "security-vulnerability", created_by: "agent:vuln-scanner", metadata: {cve_id: "CVE-2024-1234", cvss_score: 8.5, package: "lodash"}}}`
+3. Already exists → noop, or add a comment with the new info: `np_create {entity: "action_item/comments", id: "<existing id>", body: {content: "..."}}`.
 
-COUNT=$(echo "$EXISTING" | jq '.results | length')
+## States to consider when searching
 
-if [ "$COUNT" = "0" ]; then
-  # 2. No existe → crear
-  ${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/create_action_item.sh \
-    --nrn "organization=1" \
-    --title "CVE-2024-1234 in lodash" \
-    --category-slug "security-vulnerability" \
-    --created-by "agent:vuln-scanner" \
-    --metadata '{"cve_id":"CVE-2024-1234","cvss_score":8.5,"package":"lodash"}'
-else
-  # 3. Ya existe → noop o agregar comment con info nueva
-  EXISTING_ID=$(echo "$EXISTING" | jq -r '.results[0].id')
-  echo "Already tracked: $EXISTING_ID"
-fi
-```
+| Scenario | Agent decision |
+|----------|----------------|
+| No action item exists | **Create new** |
+| Exists in `open` | **Do not create**. Optional: add a comment with new info |
+| Exists in `deferred` | **Do not create** (a human deferred it on purpose) |
+| Exists in `pending_deferral`/`pending_rejection`/`pending_verification` | **Do not create** (in the approval flow) |
+| Exists in `rejected` | **Do not create** (a human rejected it) |
+| Exists in `resolved`/`closed` | Evaluate: if the problem reappeared after being resolved, create a NEW one (do not reopen the old one, to keep history clean) |
 
-## Estados a considerar al buscar
+The search above covers the "live" states (`open`, `deferred`, `pending_*`) by excluding the terminal ones with `status_not_in`. To also see the terminal ones, drop `status_not_in`.
 
-| Scenario | Decisión del agente |
-|----------|---------------------|
-| No existe action item | **Crear nuevo** |
-| Existe en `open` | **No crear**. Opcional: agregar comment con info nueva |
-| Existe en `deferred` | **No crear** (humano lo difirió intencionalmente) |
-| Existe en `pending_deferral`/`pending_rejection`/`pending_verification` | **No crear** (en flujo de aprobación) |
-| Existe en `rejected` | **No crear** (humano rechazó) |
-| Existe en `resolved`/`closed` | Evaluar: si el problema reapareció después de resolverse, crear uno NUEVO (no reabrir el viejo, para mantener historia limpia) |
+## Designing the `metadata` field
 
-El script `search_action_items_by_metadata.sh` por defecto incluye los estados "vivos" (`open`, `deferred`, `pending_*`) para detectar duplicados. Pasar `--include-resolved` si querés también ver los terminales.
+`metadata` must contain at least ONE field that uniquely identifies the problem:
 
-## Diseñando el `metadata` field
-
-El `metadata` debe contener al menos UN field que identifique unívocamente el problema:
-
-| Tipo de agente | Idempotency key | Ejemplo de value |
-|----------------|-----------------|------------------|
-| Vulnerability scanner | `cve_id` o `vuln_id` | `CVE-2024-1234` |
-| Cost optimizer | `resource_arn` o `instance_id` | `arn:aws:ec2:...:i-0abc` |
-| Performance analyzer | `endpoint` o `trace_id` | `GET /api/users` |
+| Agent type | Idempotency key | Example value |
+|------------|-----------------|---------------|
+| Vulnerability scanner | `cve_id` or `vuln_id` | `CVE-2024-1234` |
+| Cost optimizer | `resource_arn` or `instance_id` | `arn:aws:ec2:...:i-0abc` |
+| Performance analyzer | `endpoint` or `trace_id` | `GET /api/users` |
 | Compliance | `rule_id` | `pci-dss-3.2.1` |
 | Deprecation tracker | `dep_id` | `python-2.7` |
 
-Además del idempotency key, recomendado incluir:
-- `agent_type`: tipo del agente (ej `vulnerability-scanner`)
-- `agent_version`: versión del agente
-- `detected_at`: timestamp de detección
-- `scan_id`: ID del scan que originó la detección
-- Datos contextuales del problema (severity, confidence, etc.)
+Besides the idempotency key, it is recommended to include:
+- `agent_type`: type of the agent (e.g. `vulnerability-scanner`)
+- `agent_version`: version of the agent
+- `detected_at`: detection timestamp
+- `scan_id`: id of the scan that originated the detection
+- Contextual data of the problem (severity, confidence, etc.)
 
 ```json
 {
@@ -77,25 +60,24 @@ Además del idempotency key, recomendado incluir:
 }
 ```
 
-## Filtros de query soportados
+## Supported query filters
 
-`GET /governance/action_item?metadata.<key>=<value>&nrn=...&status[]=open&status[]=deferred`
+The backend applies JSONB filters on `metadata.*` **for string values**. Query string values always arrive as strings and JSONB comparison is type-sensitive, so non-string values (numbers, booleans) do NOT match by query string: a stored `cve_count: 5` does not match `metadata.cve_count=5`. That is why the idempotency key should be a string (`cve_id`, `resource_arn`, etc.). (Verified 2026-07-02 against PostgreSQL.)
 
-El backend aplica filtros JSONB sobre `metadata.*` **para valores string**. Como los valores del querystring siempre llegan como string y la comparación JSONB es sensible al tipo, los valores no-string (números, booleanos) NO matchean por querystring: p.ej. un `cve_count: 5` almacenado no matchea `metadata.cve_count=5`. Por eso conviene que el idempotency key tenga un valor string (`cve_id`, `resource_arn`, etc.). Además, `search_action_items_by_metadata.sh` re-filtra client-side sobre el match exacto (y recomputa `.count` desde los `.results` filtrados, porque `pagination.total` se calcula sin el filtro de metadata). (Verificado 2026-07-02 contra PostgreSQL.)
+On this server, `np_list` only forwards the query parameters the public operation declares (`nrn`, `status`, `status_not_in`, `category_id`, `priority`, `created_by`, `assignee_id`, `assigned`, `due_date_before`, `due_date_after`, `min_value`, `max_value`, `sort`, `order`, `limit`, `offset`); it ignores `metadata.<key>` and `labels.<key>` and says so. Do the exact-match on `metadata` yourself on the result. Also note `pagination.total` is computed without any metadata filter, so count matches from the results, not from `total`.
 
-Otros filtros útiles:
-- `created_by=agent:vuln-scanner` — solo items del agente
-- `category_id=...` (único filtro real de categoría del endpoint; `category_slug` en el querystring se ignora. `list_action_items.sh --category-slug` sí funciona porque resuelve el slug a un id client-side antes de listar)
+Other useful filters:
+- `created_by=agent:vuln-scanner`: only the agent's items
+- `category_id=...`: the only real category filter (`category_slug` in the query string is ignored; resolve the slug to an id first with `np_list {entity: "action_item_category", filters: {nrn}}`)
 - `priority=critical`
-- `labels.<key>=<value>` — filtros sobre el `labels` JSONB
 - `due_date_before=...` / `due_date_after=...`
 - `min_value=...` / `max_value=...`
 
-## Manejo de errores
+## Error handling
 
-| HTTP code | Causa probable | Acción |
+| HTTP code | Probable cause | Action |
 |-----------|---------------|--------|
-| 409 Conflict | Slug duplicado u otra restricción de unicidad a nivel BD | Buscar por metadata y reusar el existente |
-| 400 Bad Request | Validación fallida (NRN inválido, campos faltantes) | Loguear y skip; revisar el payload |
-| 401/403 | Token sin permisos `governance:action_item:create` | Ver `permissions-matrix.md` |
-| 404 | Categoría no existe | Llamar `ensure_category.sh` antes |
+| 409 Conflict | Duplicate slug or another DB uniqueness constraint | Search by metadata and reuse the existing one |
+| 400 Bad Request | Validation failed (invalid NRN, missing fields) | Log and skip; review the payload |
+| 401/403 | Token lacks `governance:action_item:create` | See `permissions-matrix.md` |
+| 404 | Category does not exist | Run the ensure-category procedure first (`categories-crud.md`) |

@@ -6,21 +6,19 @@ are instances of exactly one specification.
 
 ## CRUD
 
-```bash
-# List (paginated; schema is included per result)
-catalog-api.sh GET '/specifications?limit=100'
+needs CLI: catalog API. No tool here reads or writes specifications. Draft the request and
+return it for the user to apply; never claim it ran. The requests, for reference:
 
-# Create — slug is DERIVED from name (lowercased, dashed); capture id + slug from the response
-catalog-api.sh POST /specifications '{
-  "name": "Service",
-  "description": "A deployable service",
-  "schema": { ... }
-}'
+```http
+GET    /specifications?limit=100          # paginated; schema is included per result
+POST   /specifications                    # slug is DERIVED from name (lowercased, dashed)
+GET    /specifications/<id>
+PATCH  /specifications/<id>               # {"schema": { ...minimal diff... }}
+DELETE /specifications/<id>               # soft delete
+```
 
-# Read / Update / Soft-delete
-catalog-api.sh GET    /specifications/<id>
-catalog-api.sh PATCH  /specifications/<id> '{"schema": { ...minimal diff... }}'
-catalog-api.sh DELETE /specifications/<id>
+```json
+{ "name": "Service", "description": "A deployable service", "schema": { } }
 ```
 
 `tenant_id` comes from the token. Specifications with `tenant_id: "*"` are global —
@@ -52,14 +50,15 @@ So to remove the property `owner` and the action `reboot`:
 ```
 
 NEVER re-send a fully composed schema when your intent includes a removal — the
-removed key simply survives. Workflow: `GET` the spec, compute the minimal diff
-(changed keys + explicit nulls for removals), `PATCH` that. `name`/`description`
-at the top level replace normally (sending `"description": ""` clears it).
+removed key simply survives. Workflow: read the stored spec (needs CLI: catalog API; if the
+user pastes it, use that), compute the minimal diff (changed keys + explicit nulls for
+removals), and hand that over as the PATCH body. `name`/`description` at the top level replace
+normally (sending `"description": ""` clears it).
 
 **Destructive changes require an explicit opt-in (verified behavior)**: a patch
 that removes a property or a relation is rejected with a 400 enumerating the
 breaking changes (`schema update contains 1 breaking change: property 'owner'
-removed (stored values will be deleted)`) until you re-send it with
+removed (stored values will be deleted)`) until it is re-sent with
 `"allow_destructive": true` at the **body root**, next to `schema`:
 
 ```json
@@ -68,7 +67,7 @@ removed (stored values will be deleted)`) until you re-send it with
 
 Removing an action needs no flag — nothing stored is lost. Treat the flag as a
 per-request confirmation, not a default: include it only on patches whose
-destruction you have already decided.
+destruction the user has already decided.
 
 **Removal grammar caveat (verified behavior)**: a per-item null inside a keyword
 map (`actions`, `relations`) only works while OTHER items remain. Nulling the LAST

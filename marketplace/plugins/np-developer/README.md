@@ -10,7 +10,7 @@ Day-to-day tools for developers using nullplatform: query, operate, and diagnose
 
 ### np-api
 
-description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to api.nullplatform.com. Provides centralized API access with authentication and token management.
+description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to nullplatform. Finds the operation for a request and runs it through the nullplatform MCP tools.
 
 ### np-developer-actions
 
@@ -26,7 +26,7 @@ description: Query nullplatform Customer Lake. Use for cross-entity relationship
 
 ### np-cli-assistant
 
-description: Answers questions about the nullplatform CLI (np), generates ready-to-use commands and scripts, and explains customer-facing operations. Use when user says 'how do I use the CLI', 'give me a CLI command', 'what np command', 'show me a CLI example', 'generate a CLI script', 'how to deploy with np', 'CLI help', or 'np command for'. Surfaces only commands documented in the docsite. Suggests API alternatives for unsupported CLI operations. Executes only read-only np commands internally.
+description: "Answers questions about the nullplatform CLI (np), generates ready-to-use commands and scripts for the user to run, and explains customer-facing operations. Use when user says 'how do I use the CLI', 'give me a CLI command', 'what np command', 'show me a CLI example', 'generate a CLI script', 'how to deploy with np', 'CLI help', or 'np command for'. Surfaces only commands documented in the docsite. Suggests the MCP tool for operations the CLI does not support. Runs no np command itself: read-only lookups go through the API tools, and the flags of a command cannot be checked against the installed CLI from here."
 
 ## Installation
 
@@ -67,11 +67,6 @@ This plugin requires the following permissions:
   "Bash(./.claude/skills/np-api/scripts/fetch_np_api_url.sh:*)",
   "Bash(./.claude/skills/np-api/scripts/np-api.sh:*)",
   "Bash(./.claude/skills/np-api/scripts/np-context.sh:*)",
-  "Bash(./.claude/skills/np-cli-assistant/scripts/check_auth.sh:*)",
-  "Bash(./.claude/skills/np-cli-assistant/scripts/fetch_np_api.sh:*)",
-  "Bash(./.claude/skills/np-developer-actions/scripts/action-api.sh:*)",
-  "Bash(./.claude/skills/np-lake/scripts/ch_query.sh:*)",
-  "Bash(./.claude/skills/np-lake/scripts/check_ch_auth.sh:*)",
   "Bash(np *)",
   "Skill(np-api)",
   "Skill(np-api:*)",

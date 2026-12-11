@@ -1,20 +1,24 @@
 # Register a service as a package
 
+`needs CLI: local files, git, docker, tofu`: registration is an image plus terraform in the
+user's repo. The agent returns the terraform files for the user to save and the commands for the
+user to run; it can only check the result on the platform.
+
 A service ships as an **OCI image**; `service_definition` publishes a **package revision**
 pinning its specs and that image; the agent association emits a **package-exec channel** so
 the agent spawns a **worker** from it.
 
 → The worker-bridge image, the agent/worker architecture and the artifact forms:
-`/np-package-builder`. The service-specific parts (two layers, links, the channel's
+`np-package-builder`. The service-specific parts (two layers, links, the channel's
 entrypoint, operational behaviour):
-@${CLAUDE_PLUGIN_ROOT}/skills/np-service-creator/docs/packaged-service.md
+`np_skill_read {name: "np-service-creator", path: "docs/packaged-service.md"}`.
 
 ## Prerequisites
 
 - `<slug>/specs/service-spec.json.tpl` exists and is valid JSON
 - A `Dockerfile` at the repo root, built on `public.ecr.aws/nullplatform/scopes/worker-bridge`
 - A container registry the agent is allowed to pull from
-- `nullplatform/` and `nullplatform-bindings/` terraform directories
+- `nullplatform/` and `nullplatform-bindings/` terraform directories (if missing, return the base files — providers.tf, variables.tf, common.tfvars, data.tf — and ask for `nrn` and `np_api_key`)
 
 ## Terraform layout
 
@@ -25,55 +29,45 @@ reads the spec slug out of `nullplatform/` through `terraform_remote_state`.
 
 ### 1. Read the service spec
 
-```bash
-jq '{name, slug, selectors}' <slug>/specs/service-spec.json.tpl
-```
+`needs CLI: local files`: from `<slug>/specs/service-spec.json.tpl` take `name`, `slug`, `selectors` (ask the user to paste it).
 
 ### 2. Check for collisions
 
-```bash
-grep -c "service_definition_<slug>" nullplatform/main.tf
-/np-api fetch-api "/service_specification?nrn=<nrn>&show_descendants=true" | jq '[.[] | {slug, name}]'
-/np-api fetch-api "/packages?nrn=<nrn>" | jq '.results[] | {slug, name}'
-```
+- In terraform (`needs CLI: local files`): `service_definition_<slug>` in `nullplatform/main.tf`.
+- Specifications: `np_list {entity: "service_specification", filters: {nrn: "<nrn>"}}`; from the result take `slug` and `name` of each. No `slug` / `show_descendants` filter: the comparison is yours.
+- Packages: `np_list {entity: "packages", filters: {nrn: "<nrn>", slug: "<slug>"}}`; from the result take `slug` and `name`.
 
 If a specification or package with the same slug exists, ask the user to disambiguate. Do
 not overwrite silently.
 
-In a repository that already holds services, check the remote too — the API says nothing
-about a directory that exists but was never registered:
-
-```bash
-git ls-tree -r --name-only origin/<branch> | grep "^<slug>/"
-```
-
-On a hit, ask with `AskUserQuestion`: **Overwrite** (confirming the previous version is
-lost), **Rename** (suggest `<slug>-v2` or `<provider>-<slug>`), or **Cancel**. With the
-one-repo-per-service layout this document describes, the check is usually a no-op — run it
-anyway when the repo is shared.
+In a repository that already holds services, check the remote too (`needs CLI: git`: list
+`<slug>/` on `origin/<branch>`) — the API says nothing about a directory that exists but was
+never registered. On a hit, ask: **Overwrite** (confirming the previous version is lost),
+**Rename** (suggest `<slug>-v2` or `<provider>-<slug>`), or **Cancel**. With the one-repo-per-service
+layout this document describes, the check is usually a no-op — run it anyway when the repo is shared.
 
 ### 2b. The specs repository is private by default
 
 The module fetches the spec files over HTTPS on every `apply`, packaged or not, so the
-repository is part of the runtime. Ask with `AskUserQuestion`, **Private first and marked
-`(Recommended)`**:
+repository is part of the runtime. Ask, **Private first and marked `(Recommended)`**:
 
 - **Private (Recommended)** — needs a fine-grained token with `Contents: Read-only`, passed
   through `repository_token`. Without it the apply fails with a 404.
 - **Public** — service definitions, attribute schemas and link configurations become readable
   by anyone on the internet. Require an explicit confirmation before proceeding.
 
-**Never create or assume a public repository.** If one was created public by mistake, switch
-it to private *before* continuing — the specs are already exposed until you do.
+**Never create or assume a public repository.** If one was created public by mistake, tell the
+user to switch it to private *before* continuing — the specs are already exposed until then
+(`needs CLI: GitHub/GitLab API`).
 
 ### 3. Tag the repo
 
-`repository_branch` must be a **tag** — the module rejects `main`. Tag before building so
-the image and the spec ref describe the same commit.
+`needs CLI: git`. `repository_branch` must be a **tag** — the module rejects `main`. Tag before
+building so the image and the spec ref describe the same commit.
 
 ### 4. Build and push the image, capture the digest
 
-Ask the user which cloud and which registry — the rest of the flow is identical on all three.
+`needs CLI: docker` and the cloud CLI; the user runs these. Ask which cloud and which registry — the rest of the flow is identical on all three.
 
 ```bash
 # AWS — ECR
@@ -104,10 +98,11 @@ To verify the image locally before pushing, build **natively** (`docker build -t
 
 ### 5. Generate the `nullplatform/` module
 
-Read the module variables at the ref you are pinning — never from memory. Generate a
+Read the module variables at the ref you are pinning — never from memory (`needs CLI: git clone`
+of `nullplatform/tofu-modules`; otherwise ask the user to paste `variables.tf`). Generate a
 `service_definition` module with its `package` block carrying `version` and an `oci_image`
 artifact with `registry`, `repository` and the digest from step 4, plus an output exporting
-`service_specification_slug`.
+`service_specification_slug`. Return the content for the user to save.
 
 **State `type = "oci_image"` explicitly.** It defaults to `git_repository`, and an
 `oci_image` that omits `repository` falls back to the containers scope image without failing.
@@ -134,19 +129,20 @@ extra_envs = { … }   # the worker does NOT inherit the agent's environment
 
 ### 8. Apply, in order
 
+`needs CLI: tofu`. The user runs:
+
 ```bash
 cd nullplatform          && tofu init && tofu apply -var-file=../common.tfvars
 cd ../nullplatform-bindings && tofu init && tofu apply -var-file=../common.tfvars
 # then the agent layer, for the worker wiring
 ```
 
-Verify:
+Verify on the platform:
 
-```bash
-/np-api fetch-api "/packages?nrn=<nrn>"
-/np-api fetch-api "/packages/<package_id>/revisions/<revision_id>"
-/np-api fetch-api "/service_specification?nrn=<nrn>&show_descendants=true"
-```
+- `np_list {entity: "packages", filters: {nrn: "<nrn>"}}`
+- `np_read {entity: "packages/revisions", params: {id: "<package_id>", revisionId: "<revision_id>"}}` (`np_list {entity: "packages/revisions", params: {id: "<package_id>"}}` lists them)
+- `np_list {entity: "service_specification", filters: {nrn: "<nrn>"}}`
+- `np_list {entity: "notification/channel", filters: {nrn: "<nrn>"}}` — the package-exec channel
 
 ### 9. Release a new version
 

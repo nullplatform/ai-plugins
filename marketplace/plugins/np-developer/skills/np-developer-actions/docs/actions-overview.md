@@ -1,43 +1,42 @@
-# Operaciones de Developer - Nullplatform API
+# Developer operations: nullplatform API
 
-Flujos de operaciones multi-paso para developers.
-Para consultas de lectura, usar `/np-api fetch-api`.
+Multi-step flows for developers. Reads use `np_list` / `np_read` (or the lake); writes use `np_create` / `np_update` / `np_patch` / `np_delete`, which go through only if this connection's token allows them.
 
-## Operaciones Documentadas
+## Documented operations
 
-| Operacion | Doc | Metodo | Endpoint | Descripcion |
-|-----------|-----|--------|----------|-------------|
-| Crear servicio | `services.md` | POST | /service | Provisionar nuevo servicio de infraestructura (DB, cola, cache) |
-| Crear scope | `scopes.md` | POST | /scope | Crear un scope con discovery de tipos, dimensions y capabilities |
-| Desplegar | `deployments.md` | POST | /deployment | Crear deployment eligiendo build/release y scope target |
-| Crear parametro | `parameters.md` | POST | /parameter | Crear variable de entorno a nivel de aplicacion o scope |
-| Modificar parametro | `parameters.md` | PATCH | /parameter/{id} | Modificar valor o nombre de un parametro existente |
-| Eliminar parametro | `parameters.md` | DELETE | /parameter/{id} | Eliminar un parametro existente |
-| Linkear servicio | `service-links.md` | POST | /link | Linkear un servicio existente y disponible a la aplicacion |
-| Eliminar link | `service-links.md` | DELETE | /link/{id} | Eliminar un link existente |
-| Eliminar servicio | `services.md` | POST | /service/{id}/action | Eliminar servicio via delete action (DELETE directo da 403) |
-| Ejecutar custom action (servicio) | `custom-actions.md` | POST | /service/{id}/action | Ejecutar accion custom definida en el service specification |
-| Ejecutar custom action (link) | `custom-actions.md` | POST | /link/{id}/action | Ejecutar accion custom definida en la link specification |
-| Crear aplicacion | `applications.md` | POST | /application | Crear nueva aplicacion en un namespace con template y metadata |
-| Modificar scope | `scopes.md` | PATCH | /scope/{id} | Modificar capabilities, requested_spec, tier, asset_name, nombre |
-| Eliminar scope | `scopes.md` | DELETE | /scope/{id} | Eliminar scope y toda su infraestructura asociada |
-| Crear release | `deployments.md` | POST | /release | Crear release a partir de un build (necesario para desplegar) |
+| Operation | Doc | Tool | Description |
+|---|---|---|---|
+| Create service | `services.md` | `np_create {entity: "service"}` | Provision infrastructure (DB, queue, cache) |
+| Create scope | `scopes.md` | `np_create {entity: "scope"}` | Create a scope: discover types, dimensions, capabilities |
+| Deploy | `deployments.md` | `np_create {entity: "deployment"}` | Create a deployment choosing build/release and target scope |
+| Create parameter | `parameters.md` | `np_create {entity: "parameter"}` | Environment variable at application or scope level |
+| Change parameter | `parameters.md` | `np_patch {entity: "parameter"}` | Change name/secret of an existing parameter |
+| Delete parameter | `parameters.md` | `np_delete {entity: "parameter"}` | Delete a parameter |
+| Link service | `service-links.md` | `np_create {entity: "link"}` | Link an existing, available service to the application |
+| Delete link | `service-links.md` | `np_delete {entity: "link"}` | Delete an existing link |
+| Delete service | `services.md` | `np_create {entity: "service/action"}` | Delete a service via delete action (direct DELETE gives 403) |
+| Custom action (service) | `custom-actions.md` | `np_create {entity: "service/action"}` | Custom action defined in the service specification |
+| Custom action (link) | `custom-actions.md` | `np_create {entity: "link/action"}` | Custom action defined in the link specification |
+| Create application | `applications.md` | `np_create {entity: "application"}` | New application in a namespace with template and metadata |
+| Change scope | `scopes.md` | `np_patch {entity: "scope"}` | Capabilities, requested_spec, tier, asset_name, name |
+| Delete scope | `scopes.md` | `np_delete {entity: "scope"}` | Delete a scope and all its infrastructure |
+| Create release | `deployments.md` | `np_create {entity: "release"}` | Release from a build (needed to deploy) |
 
-## Flujo General
+## General flow
 
-Cada operacion sigue el mismo patron:
+Every operation follows the same pattern:
 
-1. **Discovery**: Consultar la API para obtener IDs, opciones disponibles, schemas
-2. **Preguntar**: Usar `AskUserQuestion` para que el usuario elija opciones
-3. **Confirmar**: Mostrar el body completo y pedir confirmacion
-4. **Ejecutar**: `action-api.sh exec-api --method <M> --data '<json>' "<endpoint>"`
-5. **Verificar**: Consultar el estado post-ejecucion y diagnosticar si fallo
+1. **Discovery**: query the API for ids, available options, schemas
+2. **Ask**: have the user choose options
+3. **Confirm**: show the full body and ask for confirmation
+4. **Execute**: the write tool with the confirmed body
+5. **Verify**: read the state after execution and diagnose if it failed
 
-## Regla Critica
+## Critical rule
 
-**SIEMPRE confirmar con el usuario ANTES de ejecutar `exec-api`.**
+**ALWAYS confirm with the user BEFORE any write.**
 
-Mostrar:
-- **QUE**: metodo + endpoint + body completo
-- **POR QUE**: motivo de la operacion
-- Preguntar: "Procedo?"
+Show:
+- **WHAT**: tool + entity + full body
+- **WHY**: reason for the operation
+- Ask: "Proceed?"

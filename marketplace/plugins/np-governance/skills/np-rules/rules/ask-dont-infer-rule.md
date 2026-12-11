@@ -1,21 +1,22 @@
 ### Rule: ask for identity and scope — never infer it from the local session
 
 **NEVER derive who the user is, or what they are targeting, from state that happens to be
-active on the machine.** Every one of these is an answer the user gives, not something to read:
+active on the machine or in the session.** Every one of these is an answer the user gives, not something to read:
 
 | Never infer | From |
 |---|---|
-| nullplatform organization / account / NRN | `~/.np`, a cached session, or "the only one in the list" |
+| nullplatform organization / account / NRN | a cached session, `np_auth_status`, or "the only one in the list" |
 | AWS account or profile | `~/.aws/config`, `AWS_PROFILE`, an active SSO session, `aws sts get-caller-identity` |
 | Azure subscription or tenant | `az account show`, "the only subscription visible" |
 | GCP project | `gcloud config get-value project` |
 | The application domain, public or private | the account slug, or any other value already on disk |
 | The DNS parent zone | string surgery on the subdomain |
 
-**The distinction that matters**: those same commands are the right tool for **verifying** what the
-user told you. `az account show` to confirm the active subscription *matches* the one in
-`terraform.tfvars` is correct and expected. `az account show` to *decide* which subscription to
-use is not.
+**The distinction that matters**: those same checks are the right tool for **verifying** what the
+user told you. `np_auth_status` to confirm the session's organization *matches* the one the user
+named is correct and expected; using it to *decide* the organization is not. Same for the cloud
+CLIs (`needs CLI: aws / az / gcloud`, which the user runs): `az account show` to confirm the active
+subscription *matches* the one in `terraform.tfvars` is right, to *decide* which one to use is not.
 
 So: ask first, then verify the environment agrees, and stop if it does not.
 

@@ -1,5 +1,8 @@
 # Build Context Patterns
 
+These are script templates for the user to save and run on the agent host; this server has
+no shell and runs none of them (`needs CLI: local files, np-agent, tofu`).
+
 ## yaml_value() Function
 
 Reads simple YAML without requiring `yq`:
@@ -107,7 +110,7 @@ export APP_NRN=$(echo "$LINK" | jq -r '.entity.nrn // ""')
 export LINK_ACCESS_LEVEL=$(echo "$LINK" | jq -r '.attributes.accessLevel // "read-write"')
 ```
 
-These fields come pre-populated in the notification payload. **Do NOT call the API** (e.g., `/np-api fetch-api "/scope/$SCOPE_ID"`) to resolve slugs, NRNs, or tags — they are already in `$LINK`.
+These fields come pre-populated in the notification payload. **Do NOT call the API** from the script (e.g., reading the scope by `$SCOPE_ID`) to resolve slugs, NRNs, or tags — they are already in `$LINK`.
 
 Link attributes vs parameters: on first link action, `.link.attributes` may be empty. Fallback to `.parameters`:
 

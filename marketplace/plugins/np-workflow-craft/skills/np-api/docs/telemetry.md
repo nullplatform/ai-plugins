@@ -2,22 +2,21 @@
 
 Application logs and metrics. There are two distinct types of logs.
 
-## @endpoint /telemetry/application/{app_id}/log
+## @endpoint application logs (np_logs)
 
-Gets application logs (container stdout/stderr).
+Gets application logs (container stdout/stderr). Tool:
+`np_logs {application_id, scope_id, start_time?, next_page_token?, limit?}`.
 
-### Parameters
-- `app_id` (path, required): Application ID
-- `type` (query, required): `application` (required)
-- `scope` (query, required): Scope ID (numeric, NOT `scope_id`)
-- `limit` (query): Maximum results (default 50, max 1000)
-- `deploy` (query): Filter by deployment ID
-- `instance` (query): Filter by pod/instance
-- `container` (query): Filter by container name
-- `start_time` (query): Range start (ISO 8601)
-- `end_time` (query): Range end (ISO 8601)
-- `q` (query): Full-text search
-- `next_page_token` (query): Pagination
+### Parameters of `np_logs`
+- `application_id` (required), `scope_id` (required; numeric scope id)
+- `start_time`: range start, **epoch milliseconds** (default: ten minutes ago)
+- `limit`: maximum entries (default 100, max 500)
+- `next_page_token`: continuation token from the previous result
+
+`needs CLI`: the original API also took `end_time`, `q` (full-text search), `deploy`
+(deployment id), `instance` (pod) and `container`, and `limit` up to 1000. `np_logs` does not
+forward them: from the result, filter by text, deployment, pod or container yourself, and page
+with `next_page_token` for a longer window.
 
 ### Response
 ```json
@@ -34,46 +33,37 @@ Gets application logs (container stdout/stderr).
 ```
 
 ### Example
-```bash
-np-api fetch-api "/telemetry/application/4/log?type=application&scope=5&limit=100"
-
-# With search filter
-np-api fetch-api "/telemetry/application/4/log?type=application&scope=5&q=error&limit=100"
-
-# By time range
-np-api fetch-api "/telemetry/application/4/log?type=application&scope=5&start_time=2025-11-28T17:00:00Z&end_time=2025-11-28T18:00:00Z"
-```
+- Last logs: `np_logs {application_id: "4", scope_id: "5", limit: 100}`
+- Containing "error": the same call, then from the result keep the entries whose `message` has "error"
+- From a time: `np_logs {application_id: "4", scope_id: "5", start_time: 1764349200000}` (2025-11-28T17:00:00Z)
 
 ### Notes
 - **Application logs** = container stdout/stderr (application code)
-- **Deployment messages** (in `/deployment/{id}?include_messages=true`) = K8s events
-- Use `scope` (NOT `scope_id`) as the parameter name
-- `type=application` is required
+- **Deployment messages** (`np_list deployment` with `include_messages`) = K8s events
+- Log aggregates over long windows: `np_lake_query` (`skills/np-lake`) if the lake has the data
 
 ---
 
-## @endpoint /telemetry/application/{app_id}/metric/{metric_name}
+## @endpoint application metrics (np_metrics)
 
-Gets application metrics.
+Gets application metrics. Tool: `np_metrics {application_id, scope_id, start_time?, end_time?}`.
 
-### Parameters
-- `app_id` (path, required): Application ID
-- `metric_name` (path, required): Metric name
-- `scope_id` (query): Scope ID (numeric)
-- `minutes` (query): Time window in minutes
-- `start_time` (query): Range start
-- `end_time` (query): Range end
-- `period` (query, **recommended**): Granularity in seconds (use 300+)
-- `dimensions` (query): Additional filters (e.g., `scope_id:123`)
+### Parameters of `np_metrics`
+- `application_id`, `scope_id` (required)
+- `start_time`, `end_time`: ISO 8601 (defaults: last thirty minutes)
 
-### Available Metrics
+It returns the scope's metrics together; an unavailable metric is reported as such instead of
+failing. `needs CLI`: the original chose one metric by name and also took `minutes`, `period`
+(granularity in seconds, **300+**) and `dimensions`; `np_metrics` sends none of them.
+
+### Available metrics
 - `system.cpu_usage_percentage` - CPU usage
 - `system.memory_usage_percentage` - Memory usage
 - `http.rpm` - HTTP requests per minute
 - `http.error_rate` - HTTP error rate
 - `http.response_time` - Response time (may require instrumentation)
 
-### Response
+### Response (shape of each metric in the original)
 ```json
 {
   "application_id": 4,
@@ -81,35 +71,29 @@ Gets application metrics.
   "start_time": "2025-11-28T16:55:46Z",
   "end_time": "2025-11-28T17:15:46Z",
   "period_in_seconds": 300,
-  "results": [
-    {
-      "dimensions": {},
-      "data": [
-        {"value": 2.52, "timestamp": "2025-11-28T17:14:00.000Z"}
-      ]
-    }
-  ]
+  "results": [{"dimensions": {}, "data": [{"value": 2.52, "timestamp": "2025-11-28T17:14:00.000Z"}]}]
 }
 ```
 
 ### Example
-```bash
-np-api fetch-api "/telemetry/application/4/metric/system.cpu_usage_percentage?scope_id=5&minutes=60&period=300"
-```
+`np_metrics {application_id: "4", scope_id: "5", start_time: "2025-11-28T16:00:00Z"}`
 
 ### Notes
-- **Use `period=300` or greater** - period=60 may cause CloudWatch anomalies
 - Response uses `results[].data[]`, NOT `datapoints[]`
 - Dimensions use numeric IDs, NOT slugs (`scope_id:123`, NOT `scope:production`)
 - `http.response_time` may return empty if there's no adequate instrumentation
-- Endpoint is `/telemetry/application/...` NOT `logs.nullplatform.com` (that domain doesn't resolve)
 - Metrics for auto-stopped scopes show 0 even though `status` remains `active`
+- (Original: `period=60` may cause CloudWatch anomalies; the tool picks its own granularity)
 
 ---
 
-## @endpoint /telemetry/instance
+## @endpoint scope instances (no tool)
 
 Lists instances/pods of a scope.
+
+`needs CLI: listing the instances (pods) of a scope` — no tool returns them yet. For
+the pods of a scope through an agent, `np_create {entity: "controlplane/agent_command", …}` with
+`kubectl_get` (`agent-commands.md`) is the closest substitute (a write, confirm first).
 
 ### Parameters
 - `application_id` (query, required): Application ID
@@ -145,11 +129,6 @@ Lists instances/pods of a scope.
   ],
   "filters": {"application_id": 456, "scope_id": 101112}
 }
-```
-
-### Example
-```bash
-np-api fetch-api "/telemetry/instance?application_id={app_id}&scope_id={scope_id}"
 ```
 
 ### Notes

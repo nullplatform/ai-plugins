@@ -4,12 +4,16 @@ Entity hooks are lifecycle interceptors that execute before or after operations
 on entities (applications, scopes, deployments). They allow validating, notifying, or blocking
 operations automatically.
 
-## @endpoint /entity_hook
+## @endpoint entity hook instance list (no tool)
 
 Lists entity hook instances executed.
 
+`needs CLI: listing entity hook instances` — no tool does it yet; only one instance can be
+read (below, `np_read {entity: "entity_hook", id}`). Everything in this section is what the
+list returns, kept so an instance read can be interpreted.
+
 ### Parameters
-- `nrn` (query, required): URL-encoded NRN
+- `nrn` (query, required): NRN
 - `entity_name` (query): Filter by entity type: `application` | `scope` | `deployment`
 - `limit` (query): Maximum results (default 30)
 
@@ -55,8 +59,8 @@ Lists entity hook instances executed.
 - `entity_action`: Complete action: `application:create`, `scope:create`, `deployment:create`, `deployment:write`
 - `entity_id`: ID of the affected entity
 - `nrn`: Complete NRN of the entity
-- `status`: Hook status: `success` (passed), `pending` (waiting), `failed` (failed), `recoverable_failure` (recoverable failure), `cancelled`
-- `execution_status`: Execution status: `pending`, `running`, `completed`
+- `status`: `success` (passed), `pending` (waiting), `failed` (failed), `recoverable_failure` (recoverable failure), `cancelled`
+- `execution_status`: `pending`, `running`, `completed`
 - `when`: `before` (pre-operation, can block) | `after` (post-operation, notification)
 - `on`: Operation type: `create` | `write` | `delete`
 - `messages[]`: Hook execution logs (info/warning/error)
@@ -70,33 +74,18 @@ Lists entity hook instances executed.
 - `deployment:create` - When creating a deployment
 - `deployment:write` - When modifying a deployment (e.g., traffic switch)
 
-### Example
-```bash
-# All organization hooks
-np-api fetch-api "/entity_hook?nrn=organization%3D1"
-
-# Only scope hooks
-np-api fetch-api "/entity_hook?nrn=organization%3D1&entity_name=scope"
-
-# Only deployment hooks
-np-api fetch-api "/entity_hook?nrn=organization%3D1&entity_name=deployment"
-
-# Filter failed hooks with jq
-np-api fetch-api "/entity_hook?nrn=organization%3D1&limit=100" | jq '[.results[] | select(.status == "failed")]'
-```
-
 ### Notes
 - `before` hooks can **block** the operation if they fail (status=failed)
 - `after` hooks are informational and don't block
 - `context` contains the entity snapshot — useful for diagnosing what was being created/modified
 - If a scope stays in `pending` or `creating`, check if there's a `before` hook blocking it
-- Hooks are defined via `entity_hook_action` (the definition/template), this endpoint shows the instances/executions
+- Hooks are defined via `entity_hook_action` (the definition/template); instances are the executions
 
 ---
 
-## @endpoint /entity_hook/{id}
+## @endpoint entity_hook (read)
 
-Gets detail of an entity hook instance.
+Gets detail of an entity hook instance. Tool: `np_read {entity: "entity_hook", id: "<uuid>"}`.
 
 ### Parameters
 - `id` (path, required): UUID of the hook instance
@@ -104,24 +93,23 @@ Gets detail of an entity hook instance.
 ### Response
 Same structure as a list element (see above).
 
-### Example
-```bash
-np-api fetch-api "/entity_hook/00000002-0000-4000-8000-000000000000"
-```
-
 ### Notes
 - Useful to verify the status of a specific hook
 - The `context` field may contain the complete entity object at hook time
+- Where to get the id: the user (UI or an error message), or the `messages` of the blocked entity
 
 ---
 
-## @endpoint /entity_hook/action
+## @endpoint entity_hook/action (list)
 
 Lists entity hook definitions (templates/rules). These are the rules that determine
-which hooks execute when an operation occurs on an entity.
+which hooks execute when an operation occurs on an entity. Tool:
+`np_list {entity: "entity_hook/action", filters: {nrn: "<nrn>"}}`.
 
 ### Parameters
-- `nrn` (query, required): URL-encoded NRN
+- `nrn` (query, required): NRN
+- `entity` (query): `application` | `scope` | `deployment` (declared by the server; the original filtered client-side)
+- `on` (query): `create` | `write` | `delete`
 
 ### Response
 ```json
@@ -157,18 +145,13 @@ which hooks execute when an operation occurs on an entity.
 
 ### Relationship with instances
 
-Definitions (`/entity_hook/action`) are the rules. Instances (`/entity_hook`) are
-the concrete executions. Each time an entity is created/modified that matches a rule,
-an instance is created with `entity_hook_action_id` pointing to the definition.
+Definitions (`entity_hook/action`) are the rules. Instances (`entity_hook`) are the concrete
+executions. Each time an entity is created/modified that matches a rule, an instance is created
+with `entity_hook_action_id` pointing to the definition.
 
-### Example
-```bash
-# List all organization hook definitions
-np-api fetch-api "/entity_hook/action?nrn=organization%3D1"
-
-# Filter by entity_name
-np-api fetch-api "/entity_hook/action?nrn=organization%3D1" | jq '[.results[] | select(.entity == "scope")]'
-```
+### Examples
+- All organization hook definitions: `np_list {entity: "entity_hook/action", filters: {nrn: "organization=1"}}`
+- Only scope rules: same with `entity: "scope"` in `filters`
 
 ### Notes
 - Definitions require a previously configured notification channel
@@ -178,20 +161,12 @@ np-api fetch-api "/entity_hook/action?nrn=organization%3D1" | jq '[.results[] | 
 
 ---
 
-## @endpoint /entity_hook/action/{id}
+## @endpoint entity_hook/action (read)
 
-Gets detail of a specific entity hook definition.
-
-### Parameters
-- `id` (path, required): UUID of the definition
+Gets detail of a specific entity hook definition. Tool: `np_read {entity: "entity_hook/action", id: "<uuid>"}`.
 
 ### Response
-Same structure as a list element from `/entity_hook/action`.
-
-### Example
-```bash
-np-api fetch-api "/entity_hook/action/00000013-0000-4000-8000-000000000000"
-```
+Same structure as a list element from `entity_hook/action`.
 
 ---
 
@@ -199,7 +174,7 @@ np-api fetch-api "/entity_hook/action/00000013-0000-4000-8000-000000000000"
 
 Entity hooks are a common cause of entities that get "stuck" in `pending` or `creating`:
 
-1. Check if there are pending hooks: `GET /entity_hook?nrn=...&entity_name=scope`
-2. Filter by `status: "pending"` or `status: "failed"`
+1. Find pending or failed hooks for the entity: `needs CLI: listing entity hook instances` — no tool does it yet. What the agent can do: `np_list {entity: "entity_hook/action", filters: {nrn: "<entity nrn>", entity: "scope"}}` to see which `before` rules apply, and ask the user for the hook instance id to read with `np_read {entity: "entity_hook", id}`.
+2. On an instance, check `status: "pending"` or `"failed"`
 3. Review `messages[]` to understand why it failed
-4. The `entity_id` indicates which entity is blocked
+4. `entity_id` indicates which entity is blocked

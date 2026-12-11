@@ -1,6 +1,6 @@
 # Miscellaneous Resources
 
-Smaller resources with 1–5 commands each. For resources not listed here, run `np <resource> --help` to discover available subcommands.
+Smaller resources with 1–5 commands each. For resources not listed here, the user can run `np <resource> --help` to discover available subcommands (`needs CLI`: the agent cannot run it; `np_describe {query: "<resource>"}` shows the API side).
 
 ---
 
@@ -100,7 +100,7 @@ Create and manage user permissions.
 
 | Operation | Alternative |
 |-----------|-------------|
-| `authz user-role list` | Use API instead |
+| `authz user-role list` | Use `np_list {entity: "authz/user_role", filters: {user_id, nrn}}` |
 
 ---
 
@@ -183,7 +183,7 @@ Create and manage values for metadata catalog.
 
 `create` is **not** an upsert: if the entity already has a value for that metadata key it
 fails with `400` / `Metadata for entity "X" with ID "Y" and metadata "Z" already exists`.
-Updating an existing value has no CLI verb — use `PATCH /metadata/:entity/:id` (see
+Updating an existing value has no CLI verb — use `np_patch {entity: "metadata", params: {entity, id}, body}` (see
 Unsupported Operations below).
 
 ### `np metadata create` flags
@@ -207,13 +207,13 @@ Unsupported Operations below).
 
 | Operation | Alternative |
 |-----------|-------------|
-| `metadata specification create` | Use API instead |
-| `metadata specification delete` | Use API instead |
-| `metadata specification list` | Use API instead |
-| `metadata specification patch` | Use API instead |
-| `metadata specification read` | Use API instead |
-| `metadata specification update` | Use API instead |
-| `metadata update` | Use `PATCH /metadata/:entity/:id` via API |
+| `metadata specification create` | Use `np_create {entity: "metadata/metadata_specification", body}` |
+| `metadata specification delete` | Use `np_delete {entity: "metadata/metadata_specification", id}` |
+| `metadata specification list` | Use `np_list {entity: "metadata/metadata_specification", filters}` |
+| `metadata specification patch` | Use `np_patch {entity: "metadata/metadata_specification", id, body}` |
+| `metadata specification read` | Use `np_read {entity: "metadata/metadata_specification", id}` |
+| `metadata specification update` | Use `np_patch {entity: "metadata/metadata_specification", id, body}`: it merges (a metadata specification has no replace operation) |
+| `metadata update` | Use `np_patch {entity: "metadata", params: {entity, id}, body}` |
 
 ---
 
@@ -242,9 +242,9 @@ Create and manage notifications and channels.
 
 | Operation | Alternative |
 |-----------|-------------|
-| `notification list` | Use `GET /notification` via API |
-| `notification read` | Use `GET /notification/:id` via API |
-| `notification resend` | Use `POST /notification/resend` via API |
+| `notification list` | Use `np_list {entity: "notification"}` |
+| `notification read` | Use `np_read {entity: "notification", id}` |
+| `notification resend` | Use `np_create {entity: "notification/resend", id, body}` |
 
 ---
 
@@ -296,7 +296,7 @@ Create and manage organizations.
 
 | Operation | Alternative |
 |-----------|-------------|
-| `organization patch` | Use `PATCH /organization/:id` via API |
+| `organization patch` | Use `np_patch {entity: "organization", id, body}` |
 
 ---
 
@@ -404,9 +404,9 @@ Create and manage users.
 
 | Operation | Alternative |
 |-----------|-------------|
-| `user grant bulk` | Use `POST /user/:id/grant` via API |
-| `user grant list` | Use API instead |
-| `user grant update` | Use API instead |
+| `user grant bulk` | Use `np_create {entity: "user/grant", id, body}` |
+| `user grant list` | Use `np_list {entity: "user/grant", params: {id}}` |
+| `user grant update` | Use `np_update {entity: "user/grant", id, body}` (it replaces all the user's grants) |
 
 ---
 
@@ -416,4 +416,4 @@ Display CLI version information.
 
 | Command | Description |
 |---------|-------------|
-| `np version` | Show CLI version, build date, and git commit |
+| `np version` | Show CLI version, build date, and git commit (`needs CLI`: user-side only) |

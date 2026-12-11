@@ -1,154 +1,102 @@
 ---
 name: np-governance-action-items
 description: Operate on Nullplatform Governance Action Items - list, create, update action items, manage categories and suggestions. Includes patterns for idempotency, reconciliation, and executor agents. Use when the user wants to query, create, modify or analyze action items, categories, or suggestions, or build agent flows around them.
-allowed-tools: Bash(${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/*.sh)
+mcp:
+  status: partial
+  ported_from: a9155da
+  needs_cli:
+    - "action item audit log (GET /governance/action_item/:id/audit-logs): not reachable through np_list"
+    - "full replace of an action item or a category (PUT /governance/action_item/:id, PUT /governance/action_item_category/:id): no np_update operation; np_patch edits the fields"
+    - "deleting a suggestion (DELETE /governance/action_item/:id/suggestions/:sId): no np_delete operation on action_item/suggestions"
+    - "metadata.* / labels.* / title / status[] filters on the action item list: the public list operation does not declare them, so they are ignored and the agent filters the result itself"
+    - "long-running loops (executor polling, scheduled reconciliation): the agent runs one pass per request; a cron or a local process has to drive the repetition"
+    - "reading a problems file (reconciliation input): the user pastes the JSON into the conversation"
+  drop:
+    - scripts/*.sh
 ---
 
 # np-governance-action-items
 
-Skill operativo para el sistema de Action Items de Nullplatform Governance. Provee scripts CRUD para action items, categorías y suggestions, junto con patterns reutilizables (idempotency, reconciliation, executor polling, hold detection).
+> **How this skill runs.** Every nullplatform call here is a tool of the nullplatform MCP server (`np_list`, `np_read`, `np_lake_query`, …). If you do not have those tools, the server is not connected: stop, tell the user this skill needs the nullplatform MCP server of their organization, and send them to [Connect an AI assistant to nullplatform](https://docs.nullplatform.com/docs/mcp-server), which gives their organization's URL and the steps for their assistant. Continue once the tools are there. A step marked `needs CLI` is one those tools cannot do. If it gives a command and you have a shell, run it; otherwise tell the user what the step says to do and continue with what they send back.
 
-Endpoints públicos: `https://api.nullplatform.com/governance/action_item` y `https://api.nullplatform.com/governance/action_item_category`.
+Operational skill for Nullplatform Governance Action Items: CRUD for action items, categories and suggestions, plus reusable patterns (idempotency, reconciliation, executor polling, hold detection). Everything goes through the `np_*` tools; the server handles auth, URLs and pagination.
+
+Entities: `action_item`, `action_item_category`, and the nested `action_item/comments`, `action_item/suggestions`, plus the action entities listed below.
 
 ## Critical Rules
 
-1. **NUNCA usar `curl` directo** contra `api.nullplatform.com`. Todos los scripts delegan a `${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh` con el método correspondiente.
-2. **Idempotency es obligatorio** en cualquier flujo de creación: antes de crear un action item, buscar por `metadata.<key>` para evitar duplicados. Ver `docs/concepts/idempotency.md`.
-3. **Estado `metadata` vs `user_metadata`**: `metadata` es libre (objeto anidado) y solo lo edita el agente. `user_metadata` es flat key/value (escalares string/number/boolean/null, o arrays de escalares) y lo edita el usuario humano. Ver `docs/concepts/metadata-vs-user-metadata.md`.
-4. **Reconciliation respeta decisiones humanas**: nunca cerrar items en `deferred`, `pending_*` o creados por otros agentes. Ver `docs/concepts/reconciliation.md`.
-5. **Cada action item pertenece a un NRN**: el NRN define ownership y permisos. Cualquier query de listado debe incluir `--nrn`.
+1. **Idempotency is mandatory** in any creation flow: before creating an action item, look for an existing one by `metadata.<key>` to avoid duplicates. See `docs/concepts/idempotency.md`.
+2. **`metadata` vs `user_metadata`**: `metadata` is free-form (nested object) and only the agent edits it. `user_metadata` is flat key/value (scalar string/number/boolean/null, or arrays of scalars) and is edited by the human user. See `docs/concepts/metadata-vs-user-metadata.md` (read it with `np_skill_read {name: "np-governance-action-items", path: "docs/concepts/metadata-vs-user-metadata.md"}`).
+3. **Reconciliation respects human decisions**: never close items in `deferred`, `pending_*` or created by other agents. See `docs/concepts/reconciliation.md`.
+4. **Every action item belongs to an NRN**: the NRN defines ownership and permissions. Every list call should include `nrn`.
+5. **Writes** (`np_create`, `np_patch`, `np_delete`) go through only if this connection's token allows them. Confirm with the user before any of them.
 
-## Available Scripts
+## Tool map
 
-### Action Items (14)
+| Operation | Call |
+|---|---|
+| List action items | `np_list {entity: "action_item", filters: {nrn, status, category_id, priority, created_by, due_date_before, due_date_after, min_value, max_value, sort, order, limit, offset}}` |
+| Get one | `np_read {entity: "action_item", id}` |
+| Create | `np_create {entity: "action_item", body: {nrn, title, category_id \| category_slug, ...}}` |
+| Update fields | `np_patch {entity: "action_item", id, body}` |
+| Delete | `np_delete {entity: "action_item", id}` |
+| Defer / resolve / reject / reopen / close | `np_create {entity: "action_item/defer" \| "action_item/resolve" \| "action_item/reject" \| "action_item/reopen" \| "action_item/close", id, body}` |
+| Assign / unassign | `np_create {entity: "action_item/assign", id, body: {user_id}}` / `"action_item/unassign"` |
+| Comments | `np_list {entity: "action_item/comments", params: {id}}` / `np_create {entity: "action_item/comments", id, body: {content}}` |
+| Audit log | needs CLI: not available (see gaps) |
+| Categories | `np_list` / `np_read` / `np_create` / `np_patch` / `np_delete` on `action_item_category` |
+| List suggestions | `np_list {entity: "action_item/suggestions", params: {id: <action_item_id>}}` |
+| Get suggestion | `np_read {entity: "action_item/suggestions", params: {actionItemId, id}}` |
+| Create suggestion | `np_create {entity: "action_item/suggestions", id: <action_item_id>, body: {owner, ...}}` |
+| Approve / reject | `np_create {entity: "action_item/suggestions/approve" \| "action_item/suggestions/reject", params: {actionItemId, id}, body: {}}` |
+| Mark applied / failed | `np_create {entity: "action_item/suggestions/applied" \| "action_item/suggestions/failed", params: {actionItemId, id}, body: {execution_result}}` |
+| Retry failed / edit `user_metadata` | `np_patch {entity: "action_item/suggestions", params: {actionItemId, id}, body: {status: "approved", user_metadata?}}` |
 
-| Script | Endpoint | Propósito |
-|--------|----------|-----------|
-| `list_action_items.sh` | `GET /governance/action_item` | Listar con filtros (nrn, status, category, priority, metadata.*) |
-| `get_action_item.sh` | `GET /governance/action_item/:id` | Detalle de un action item |
-| `search_action_items_by_metadata.sh` | `GET /governance/action_item?metadata.<key>=<value>` | ⭐ Helper de idempotency |
-| `create_action_item.sh` | `POST /governance/action_item` | Crear action item |
-| `update_action_item.sh` | `PATCH /governance/action_item/:id` | Update parcial |
-| `defer_action_item.sh` | `POST /governance/action_item/:id/defer` | Diferir hasta una fecha |
-| `resolve_action_item.sh` | `POST /governance/action_item/:id/resolve` | Marcar como resuelto |
-| `reject_action_item.sh` | `POST /governance/action_item/:id/reject` | Rechazar con razón |
-| `reopen_action_item.sh` | `POST /governance/action_item/:id/reopen` | Reabrir desde deferred/rejected |
-| `close_action_item.sh` | `POST /governance/action_item/:id/close` | Cerrar (open → closed) |
-| `list_comments.sh` | `GET /governance/action_item/:id/comments` | Listar comentarios |
-| `add_comment.sh` | `POST /governance/action_item/:id/comments` | Agregar comentario |
-| `list_audit_logs.sh` | `GET /governance/action_item/:id/audit-logs` | Audit log completo |
-| `reconcile_action_items.sh` | (orchestrator) | ⭐ Reconciliation: detect → create/close |
+`np_describe {entity}` lists the path params and `include_body_schema: true` the body of any of these. Use it when a call is rejected.
 
-### Categories (6)
+The upstream helpers map to prose procedures, not tools: idempotency search, `ensure_category`, executor polling, hold detection and reconciliation are described step by step in the docs below.
 
-| Script | Endpoint | Propósito |
-|--------|----------|-----------|
-| `list_categories.sh` | `GET /governance/action_item_category` | Listar categorías |
-| `get_category.sh` | `GET /governance/action_item_category/:id` | Detalle |
-| `ensure_category.sh` | (search-or-create) | ⭐ Idempotent: busca por name (clave de unicidad), si no existe crea |
-| `create_category.sh` | `POST /governance/action_item_category` | Crear categoría |
-| `update_category.sh` | `PATCH /governance/action_item_category/:id` | Update parcial |
-| `delete_category.sh` | `DELETE /governance/action_item_category/:id` | Eliminar (falla si tiene action items asociados) |
+## Documentation
 
-### Suggestions (12)
+Read with `np_skill_read {name: "np-governance-action-items", path: "<path>"}`.
 
-| Script | Endpoint | Propósito |
-|--------|----------|-----------|
-| `list_suggestions.sh` | `GET /governance/action_item/:id/suggestions` | Listar suggestions |
-| `get_suggestion.sh` | `GET /governance/action_item/:id/suggestions/:sId` | Detalle |
-| `create_suggestion.sh` | `POST /governance/action_item/:id/suggestions` | Crear suggestion |
-| `update_suggestion.sh` | `PATCH /governance/action_item/:id/suggestions/:sId` | Update genérico |
-| `approve_suggestion.sh` | `PATCH ... {status: approved}` | pending → approved |
-| `reject_suggestion.sh` | `PATCH ... {status: rejected}` | pending → rejected |
-| `mark_suggestion_applied.sh` | `PATCH ... {status: applied, execution_result}` | approved → applied |
-| `mark_suggestion_failed.sh` | `PATCH ... {status: failed, execution_result}` | approved → failed |
-| `retry_suggestion.sh` | `PATCH ... {status: approved}` | failed → approved (retry) |
-| `find_approved_suggestions.sh` | (helper) | ⭐ Executor: busca approved para un owner |
-| `poll_approved_suggestions.sh` | (helper) | ⭐ Executor: one-shot polling loop |
-| `check_action_item_hold.sh` | (helper) | ⭐ Executor: detecta hold/abort en comments humanos |
+### Concepts
+- `docs/concepts/model.md`
+- `docs/concepts/lifecycle.md`
+- `docs/concepts/idempotency.md`
+- `docs/concepts/reconciliation.md`
+- `docs/concepts/categories.md`
+- `docs/concepts/suggestions.md`
+- `docs/concepts/metadata-vs-user-metadata.md`
+- `docs/concepts/confidence-levels.md`
+- `docs/concepts/permissions-matrix.md`
 
-## Documentation (progressive disclosure)
-
-### Conceptual (carga on-demand cuando se necesita el modelo)
-
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/model.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/lifecycle.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/idempotency.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/reconciliation.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/categories.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/suggestions.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/metadata-vs-user-metadata.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/confidence-levels.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/concepts/permissions-matrix.md
-
-### Operacional (cómo usar los scripts)
-
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/operations/action-items-crud.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/operations/categories-crud.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/operations/suggestions-crud.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/operations/executor-patterns.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/operations/reconciliation-howto.md
-@${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/docs/operations/troubleshooting.md
+### Operations
+- `docs/operations/action-items-crud.md`
+- `docs/operations/categories-crud.md`
+- `docs/operations/suggestions-crud.md`
+- `docs/operations/executor-patterns.md`
+- `docs/operations/reconciliation-howto.md`
+- `docs/operations/troubleshooting.md`
 
 ## Quick Examples
 
-### Listar action items abiertos en un NRN
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/list_action_items.sh \
-  --nrn "organization=1" --status open --limit 25
-```
+### List open action items in an NRN
+`np_list {entity: "action_item", filters: {nrn: "organization=1", status: "open", limit: 25}}`
 
-### Crear con idempotency
-```bash
-# 1. Buscar por metadata key
-EXISTING=$(${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/search_action_items_by_metadata.sh \
-  --nrn "organization=1" --metadata-key cve_id --metadata-value CVE-2024-1234)
-
-# 2. Si no existe, crear
-if [ "$(echo "$EXISTING" | jq '.results | length')" = "0" ]; then
-  ${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/create_action_item.sh \
-    --nrn "organization=1" \
-    --title "CVE-2024-1234 in lodash" \
-    --category-slug "security-vulnerability" \
-    --priority critical \
-    --created-by "agent:vuln-scanner" \
-    --metadata '{"cve_id":"CVE-2024-1234","cvss_score":8.5}'
-fi
-```
+### Create with idempotency
+1. `np_list {entity: "action_item", filters: {nrn: "organization=1", status_not_in: "resolved,rejected,closed", limit: 100}}`. From the result, take the items whose `metadata.cve_id` equals `CVE-2024-1234` (the list cannot filter on `metadata.*`; page with `offset` if `pagination.total` exceeds the page).
+2. If none matches, confirm with the user and create:
+   `np_create {entity: "action_item", body: {nrn: "organization=1", title: "CVE-2024-1234 in lodash", category_slug: "security-vulnerability", priority: "critical", created_by: "agent:vuln-scanner", metadata: {cve_id: "CVE-2024-1234", cvss_score: 8.5}}}`
 
 ### Suggestion lifecycle
-```bash
-# Detector crea suggestion
-${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/create_suggestion.sh \
-  --action-item-id "<id>" \
-  --created-by "agent:vuln-scanner" \
-  --owner "executor:pr-creator" \
-  --confidence 0.95 \
-  --metadata '{"action_type":"dependency_upgrade","package":"lodash","to_version":"4.17.21"}' \
-  --user-metadata '{"target_branch":"main","auto_merge":"false"}'
-
-# Humano aprueba
-${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/approve_suggestion.sh \
-  --action-item-id "<id>" --suggestion-id "<sId>"
-
-# Executor reporta éxito
-${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/mark_suggestion_applied.sh \
-  --action-item-id "<id>" --suggestion-id "<sId>" \
-  --execution-result '{"success":true,"message":"PR created","details":{"pr_url":"..."}}'
-```
+1. The detector creates the suggestion:
+   `np_create {entity: "action_item/suggestions", id: "<id>", body: {owner: "executor:pr-creator", confidence: 0.95, metadata: {action_type: "dependency_upgrade", package: "lodash", to_version: "4.17.21"}, user_metadata: {target_branch: "main", auto_merge: "false"}}}`
+2. A human approves:
+   `np_create {entity: "action_item/suggestions/approve", params: {actionItemId: "<id>", id: "<sId>"}, body: {}}`
+3. The executor reports success:
+   `np_create {entity: "action_item/suggestions/applied", params: {actionItemId: "<id>", id: "<sId>"}, body: {execution_result: {success: true, message: "PR created", details: {pr_url: "..."}}}}`
 
 ## Authentication
 
-Todos los scripts heredan auth de `np-api`. Configurar una de estas variables de entorno:
-
-```bash
-# Recomendado: API key (no expira, token cacheado)
-export NP_API_KEY='sk-...'
-
-# Alternativa: bearer token (expira ~24h)
-export NP_TOKEN='eyJ...'
-```
-
-Verificar con: `${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/check_auth.sh`
-
-Permisos JWT requeridos: `governance:action_item:list/read/create/update/delete/defer/reject/resolve/reopen/close`, `governance:action_item:suggestion:create/update/delete/approve/reject/execute`, `governance:action_item:category:list/read/create/update/delete`. Ver `docs/concepts/permissions-matrix.md` para el set completo y un ejemplo de rol YAML.
+The server holds the session. Check it with `np_auth_status`. Required permissions: `governance:action_item:list/read/create/update/delete/defer/reject/resolve/reopen/close`, `governance:action_item:suggestion:create/update/delete/approve/reject/execute`, `governance:action_item:category:list/read/create/update/delete`. See `docs/concepts/permissions-matrix.md` for the full set and a sample role.

@@ -1,19 +1,32 @@
 ---
 name: np-service-specs
 description: Use when working with nullplatform service spec files — service-spec.json.tpl, link specs (connect.json.tpl), values.yaml, attribute schemas, export configuration, and spec authoring conventions.
+mcp:
+  status: partial
+  ported_from: 13196ba
+  needs_cli:
+    - "read or write the local spec files (service-spec.json.tpl, links/*.json.tpl, values.yaml); the agent works on content the user pastes and returns content to save"
+    - "jq / shell validation of the files on disk (the checks are done by reading the pasted JSON)"
+    - "run the service scripts that read values.yaml (yaml_value) and write outputs"
+    - "np service action update --results (writes export fields back from the service workflow)"
+  drop: []
 ---
 
 # Nullplatform Service Specs
 
+> **How this skill runs.** Every nullplatform call here is a tool of the nullplatform MCP server (`np_list`, `np_read`, `np_lake_query`, …). If you do not have those tools, the server is not connected: stop, tell the user this skill needs the nullplatform MCP server of their organization, and send them to [Connect an AI assistant to nullplatform](https://docs.nullplatform.com/docs/mcp-server), which gives their organization's URL and the steps for their assistant. Continue once the tools are there. A step marked `needs CLI` is one those tools cannot do. If it gives a command and you have a shell, run it; otherwise tell the user what the step says to do and continue with what they send back.
+
 Conventions for service specification files: service-spec.json.tpl, link specs, and values.yaml.
+
+The agent has no filesystem: `needs CLI: read local files`. Ask the user to paste the file content, and return the corrected content for them to save.
 
 ## Critical Rules
 
 1. **Schema MUST be in `attributes.schema`** — NEVER use `specification_schema` as top-level field. The terraform module passes `attributes` directly to the API. Using `specification_schema` causes "No applicable renderer found" in the UI.
 2. **`visible_to` is IGNORED** in the template JSON — visibility is controlled via the `nrn` parameter in the terraform module.
 3. **Link specs follow the same rule** — schema in `attributes.schema`, not `specification_schema`.
-4. **VALUES is a FILE PATH** — scripts read values.yaml via `yaml_value()`, not jq.
-5. **ALWAYS fill `name`, `slug` and `selectors` (`category`, `sub_category`, `provider`)** in `service-spec.json.tpl`, and give links the same `selectors`. They are what the nullplatform catalog and the docs Sample services page show; the docs sync flags a spec without them and keeps its old row. Never leave them empty or with the template's `My Service` / `Other` — ask the user. The slug never changes after the first release: installations and channels select on it.
+4. **VALUES is a FILE PATH** — the service scripts read values.yaml with `yaml_value()`, not jq.
+5. **ALWAYS fill `name`, `slug` and `selectors` (`category`, `sub_category`, `provider`)** in `service-spec.json.tpl`, and give links the same `selectors`. They are what the nullplatform catalog and the docs Sample services page show; the docs sync flags a spec without them and keeps its old row. Never leave them empty or with the template's `My Service` / `Other`: ask the user. The slug never changes after the first release: installations and channels select on it.
 
 ## Service Spec Structure
 
@@ -49,8 +62,8 @@ Conventions for service specification files: service-spec.json.tpl, link specs, 
 The same file registers a service in agent mode (packaged image + agent channel) and in CI
 mode (`github` channel dispatching a workflow). `use_default_actions: true` generates the
 action specs in both; `export` fields are written back by `np service action update --results`
-in both. Keep `slug` stable: in CI mode the channel filters on it. Mode decision and
-consequences: `np-service-craft`, `docs/execution-modes.md`.
+in both (`needs CLI`: it runs in the service workflow, not here). Keep `slug` stable: in CI
+mode the channel filters on it. Mode decision and consequences: `np_skill_read {name: "np-service-craft", path: "docs/execution-modes.md"}`.
 
 ## Field Properties
 
@@ -71,7 +84,7 @@ consequences: `np-service-craft`, `docs/execution-modes.md`.
 | Output (post-provisioning) | `[]` | `true` | `bucket_arn`, `endpoint` |
 | Secret output | `[]` | `{"type":"environment_variable","secret":true}` | `secret_access_key` |
 
-Output fields are populated post-provisioning by `write_service_outputs` / `write_link_outputs` scripts.
+Output fields are populated post-provisioning by the `write_service_outputs` / `write_link_outputs` scripts (`needs CLI`: they run in the service workflow, not here).
 
 ## Link Spec Structure
 
@@ -112,33 +125,18 @@ Output fields are populated post-provisioning by `write_service_outputs` / `writ
 
 ## values.yaml
 
-Static configuration not exposed in the UI. Read in scripts with `yaml_value()`:
+Static configuration not exposed in the UI. The service scripts read it with a `yaml_value key default file` helper: the top-level `key:` line, quotes stripped, falling back to the default. Keep the fields top-level and flat so that works. Typical fields: `region`, `aws_profile`, `resource_group_name`, `account_name`.
 
-```bash
-yaml_value() {
-  local key="$1" default="$2" file="$3"
-  val=$(grep "^${key}:" "$file" 2>/dev/null | sed 's/^[^:]*: *//;s/^"//;s/"$//' | head -1)
-  echo "${val:-$default}"
-}
-REGION=$(yaml_value "region" "us-east-1" "$VALUES")
-```
+## Validation
 
-Typical values.yaml fields: `region`, `aws_profile`, `resource_group_name`, `account_name`.
+Local files can't be checked with jq here (`needs CLI: jq on the files`). From the pasted JSON, check by reading:
 
-## Validation Commands
+- It parses as valid JSON (service and link templates).
+- `attributes.schema.type` exists in the service spec, and `attributes.schema` exists in every link spec.
+- No top-level `specification_schema` in either. If present, move its content under `attributes.schema`.
 
-```bash
-# Schema in attributes.schema (MUST pass)
-jq -e '.attributes.schema.type' specs/service-spec.json.tpl
+To compare with what is registered, read the live spec: `np_read {entity: "service_specification", id: "<spec_id>"}`, and its link specs with `np_list {entity: "service_specification/link_specification", id: "<spec_id>"}`. Check `attributes.schema` in the results.
 
-# No specification_schema (MUST fail)
-jq -e '.specification_schema' specs/service-spec.json.tpl && echo "ERROR" || echo "OK"
-
-# Links also use attributes.schema
-jq -e '.attributes.schema' specs/links/*.json.tpl
-
-# Valid JSON
-jq . specs/*.json.tpl specs/links/*.json.tpl
-```
+Registering or changing specs through the API (`np_create` / `np_patch` on `service_specification`, `link_specification`) needs this connection's token to allow it; confirm with the user first. The convention here is that the terraform module applies them.
 
 For details on how export generates env vars, see `docs/export-parameters.md`.

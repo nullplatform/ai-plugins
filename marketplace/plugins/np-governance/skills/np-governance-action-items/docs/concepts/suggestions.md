@@ -1,16 +1,16 @@
 # Suggestions
 
-Una **suggestion** es una propuesta automatizada de solución para un action item. Tiene su propio lifecycle y es procesada por un **executor agent** distinto del **detector agent** que la creó.
+A **suggestion** is an automated proposal to fix an action item. It has its own lifecycle and is processed by an **executor agent** distinct from the **detector agent** that created it.
 
 ## Roles
 
 | Role | Description | Example identifier |
 |------|-------------|--------------------|
-| **Detector agent** | Crea el action item y la suggestion. Reportado como `created_by` | `agent:vulnerability-scanner` |
-| **Human / System** | Aprueba o rechaza la suggestion (vía dashboard o API) | usuario humano |
-| **Executor agent** | Encuentra suggestions approved, las ejecuta, y reporta resultado. Reportado como `owner` | `executor:pr-creator` |
+| **Detector agent** | Creates the action item and the suggestion. Reported as `created_by` | `agent:vulnerability-scanner` |
+| **Human / System** | Approves or rejects the suggestion (dashboard or API) | human user |
+| **Executor agent** | Finds approved suggestions, executes them and reports the result. Reported as `owner` | `executor:pr-creator` |
 
-Un mismo agente puede actuar como detector + executor, pero **conceptualmente** son roles distintos.
+The same agent can act as detector + executor, but **conceptually** they are distinct roles.
 
 ## Lifecycle
 
@@ -42,103 +42,78 @@ Un mismo agente puede actuar como detector + executor, pero **conceptualmente** 
                 └──────────────────────────────────────────────────────┘
 ```
 
-### Estados terminales
+### Terminal states
 
-`applied`, `rejected`, `expired` — no se pueden cambiar.
+`applied`, `rejected`, `expired`: they cannot change.
 
-### Estado retryable
+### Retryable state
 
-`failed` — puede pasar de vuelta a `approved` para reintentar.
+`failed`: can go back to `approved` to retry.
 
-### Transiciones por PATCH
+### Transitions
 
-Todas las transiciones se hacen con `PATCH /governance/action_item/:id/suggestions/:sId` con `{status: "..."}`:
+Each transition has its own action entity, called with `np_create` and `params: {actionItemId, id}` (the retry is an `np_patch`). Writes need this connection's token to allow them; confirm with the user first.
 
-| From → To | Body |
+| From → To | Call |
 |-----------|------|
-| pending → approved | `{"status": "approved"}` |
-| pending → rejected | `{"status": "rejected"}` |
-| approved → applied | `{"status": "applied", "execution_result": {...}}` |
-| approved → failed | `{"status": "failed", "execution_result": {...}}` |
-| failed → approved (retry) | `{"status": "approved"}` |
+| pending → approved | `np_create {entity: "action_item/suggestions/approve", params, body: {}}` |
+| pending → rejected | `np_create {entity: "action_item/suggestions/reject", params, body: {}}` |
+| approved → applied | `np_create {entity: "action_item/suggestions/applied", params, body: {execution_result: {...}}}` |
+| approved → failed | `np_create {entity: "action_item/suggestions/failed", params, body: {execution_result: {...}}}` |
+| failed → approved (retry) | `np_patch {entity: "action_item/suggestions", params, body: {status: "approved"}}` |
+
+(Upstream expresses all of them as a patch of the suggestion with `{status: "..."}`; the public API also exposes the dedicated action entities above, which are what this server reaches for approve, reject, applied and failed.)
 
 ## Auto-generated comments
 
-Cada cambio de status de una suggestion genera **automáticamente** un comment en el action item parent. El comment incluye el actor (quién hizo el cambio) y la transición. Los agentes no necesitan agregar comments para estos eventos, aunque pueden agregar comments adicionales con detalles de progreso.
+Every suggestion status change **automatically** generates a comment on the parent action item. The comment includes the actor (who made the change) and the transition. Agents do not need to add comments for those events, though they may add extra comments with progress details.
 
 ## `metadata` vs `user_metadata` vs `user_metadata_config`
 
-Tres campos JSON cumplen propósitos distintos. Ver `metadata-vs-user-metadata.md` para detalle.
+Three JSON fields with distinct purposes. See `metadata-vs-user-metadata.md` for detail.
 
-**Resumen**:
-- `metadata` → datos técnicos del executor (free-form, anidado, no editable por user)
-- `user_metadata` → params editables por user (flat, escalares only, editable solo en pending/failed)
-- `user_metadata_config` → schema descriptivo de cada key de `user_metadata` para que la UI renderice forms
+**Summary**:
+- `metadata` → technical data for the executor (free-form, nested, not editable by the user)
+- `user_metadata` → user-editable params (flat, scalars only, editable only in pending/failed)
+- `user_metadata_config` → descriptive schema of each `user_metadata` key so the UI renders forms
 
-## Endpoints
+## Operations
 
-| Method | Path | Permission |
-|--------|------|------------|
-| GET | `/governance/action_item/:id/suggestions` | `governance:action_item:read` |
-| GET | `/governance/action_item/:id/suggestions/:sId` | `governance:action_item:read` |
-| POST | `/governance/action_item/:id/suggestions` | `governance:action_item:suggestion:create` |
-| PATCH | `/governance/action_item/:id/suggestions/:sId` | `governance:action_item:suggestion:update` |
-| DELETE | `/governance/action_item/:id/suggestions/:sId` | `governance:action_item:suggestion:delete` |
+| Operation | Call | Permission |
+|-----------|------|------------|
+| List the suggestions of an action item | `np_list {entity: "action_item/suggestions", params: {id}}` | `governance:action_item:read` |
+| Read one suggestion | `np_read {entity: "action_item/suggestions", params: {actionItemId, id}}` | `governance:action_item:read` |
+| Create a suggestion | `np_create {entity: "action_item/suggestions", id, body}` | `governance:action_item:suggestion:create` |
+| Update a suggestion | `np_patch {entity: "action_item/suggestions", params: {actionItemId, id}, body}` | `governance:action_item:suggestion:update` |
+| Delete a suggestion | `needs CLI: deleting a suggestion` — no tool does it yet | `governance:action_item:suggestion:delete` |
 
-## Filters en GET
+## Reading and filtering
 
-- `status`: filtra por status (`pending`, `approved`, `applied`, etc.)
-- `owner`: filtra por executor identifier
-- `created_by`: filtra por agente detector
+`np_list {entity: "action_item/suggestions", params: {id: "<action_item_id>"}}` and `np_read {entity: "action_item/suggestions", params: {actionItemId, id}}`.
 
-```bash
-GET /governance/action_item/abc/suggestions?status=approved&owner=executor:pr-creator
-```
+The public list operation declares no query filters. To filter by `status` (`pending`, `approved`, `applied`, …), `owner` (executor identifier) or `created_by` (detector agent), take the matching suggestions from the result.
 
 ## Expiry
 
-Si una suggestion tiene `expires_at` y no se actuó antes de esa fecha, el sistema la pasa automáticamente a `expired` (terminal). Si se intenta aprobar una expirada, la operación falla.
+If a suggestion has `expires_at` and nobody acted before that date, the system moves it to `expired` (terminal). Approving an expired one fails.
 
 ## Confidence
 
-Field opcional `confidence` (0.0–1.0) indica la certeza del detector. Convención de niveles en `confidence-levels.md`.
+Optional `confidence` field (0.0–1.0) indicates the detector's certainty. Level convention in `confidence-levels.md`.
 
 ## Pattern: detector + executor flow
 
-```bash
-# === DETECTOR ===
-# 1. Crear action item con metadata identificadora
-AI_ID=$(${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/create_action_item.sh \
-  --nrn "organization=1" --title "..." --category-slug "security-vulnerability" \
-  --created-by "agent:vuln-scanner" --metadata '{"cve_id":"CVE-2024-1234"}' | jq -r .id)
+**Detector**
+1. Create the action item with an identifying metadata (after the idempotency search):
+   `np_create {entity: "action_item", body: {nrn: "organization=1", title: "...", category_slug: "security-vulnerability", created_by: "agent:vuln-scanner", metadata: {cve_id: "CVE-2024-1234"}}}`. Take `id` from the result.
+2. Create the suggestion with metadata for the executor:
+   `np_create {entity: "action_item/suggestions", id: "<ai_id>", body: {owner: "executor:pr-creator", confidence: 0.95, metadata: {action_type: "dependency_upgrade", package: "lodash", to_version: "4.17.21"}, user_metadata: {target_branch: "main", auto_merge: "false"}}}`. Take `id` from the result (the suggestion id).
 
-# 2. Crear suggestion con metadata para el executor
-S_ID=$(${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/create_suggestion.sh \
-  --action-item-id "$AI_ID" \
-  --created-by "agent:vuln-scanner" \
-  --owner "executor:pr-creator" \
-  --confidence 0.95 \
-  --metadata '{"action_type":"dependency_upgrade","package":"lodash","to_version":"4.17.21"}' \
-  --user-metadata '{"target_branch":"main","auto_merge":"false"}' | jq -r .id)
+**Human approves**
+`np_create {entity: "action_item/suggestions/approve", params: {actionItemId: "<ai_id>", id: "<s_id>"}, body: {}}`
 
-# === HUMAN APPROVES ===
-${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/approve_suggestion.sh \
-  --action-item-id "$AI_ID" --suggestion-id "$S_ID"
-
-# === EXECUTOR ===
-# Polling: encuentra approved suggestions
-${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/poll_approved_suggestions.sh \
-  --owner "executor:pr-creator" --nrn "organization=1"
-
-# Antes de ejecutar: check hold/abort en comments humanos
-HOLD=$(${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/check_action_item_hold.sh --id "$AI_ID")
-if [ "$(echo "$HOLD" | jq -r .should_proceed)" = "false" ]; then
-  echo "Hold detected: $(echo "$HOLD" | jq -r .hold_reason)"
-  exit 0
-fi
-
-# Ejecutar (lógica específica del executor) ... y reportar
-${CLAUDE_PLUGIN_ROOT}/skills/np-governance-action-items/scripts/mark_suggestion_applied.sh \
-  --action-item-id "$AI_ID" --suggestion-id "$S_ID" \
-  --execution-result '{"success":true,"message":"PR #456 created","details":{"pr_url":"https://..."}}'
-```
+**Executor**
+1. Poll for approved suggestions of the owner (procedure in `operations/suggestions-crud.md`).
+2. Before executing, check hold/abort in human comments (same document). If there is a hold, stop and report the reason.
+3. Execute (executor-specific logic; needs CLI for whatever the action does) and report:
+   `np_create {entity: "action_item/suggestions/applied", params: {actionItemId: "<ai_id>", id: "<s_id>"}, body: {execution_result: {success: true, message: "PR #456 created", details: {pr_url: "https://..."}}}}`

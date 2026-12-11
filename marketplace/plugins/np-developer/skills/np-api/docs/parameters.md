@@ -5,13 +5,14 @@ Environment variables and hierarchical configuration. Parameters have a two-leve
 - **Parameter Values**: Concrete values per dimension (e.g., one value for production, another for development)
 - **Parameter Versions**: Change history of the parameter
 
-## @endpoint /parameter
+## @endpoint parameter (list)
 
-Lists parameters by NRN.
+Lists parameters by NRN. Tool: `np_list {entity: "parameter", filters: {nrn: "<nrn>"}}`.
 
 ### Parameters
 
 - `nrn` (query, required): Hierarchical NRN
+- `limit`, `offset` (query)
 
 ### NRN Formats
 
@@ -83,19 +84,14 @@ organization={org_id}:account={acc_id}:namespace={ns_id}:application={app_id}:sc
 
 ### Example
 
-```bash
-# Application parameters
-np-api fetch-api "/parameter?nrn=organization=1:account=2:namespace=3:application=4"
-
-# Resolved parameters for a specific scope
-np-api fetch-api "/parameter?nrn=organization=1:account=2:namespace=3:application=4:scope=5"
-```
+- Application parameters: `np_list {entity: "parameter", filters: {nrn: "organization=1:account=2:namespace=3:application=4"}}`
+- Resolved parameters for a specific scope: same with `:scope=5` appended to the NRN
 
 ---
 
-## @endpoint /parameter/{id}
+## @endpoint parameter (read)
 
-Gets an individual parameter by ID.
+Gets an individual parameter by ID. Tool: `np_read {entity: "parameter", id}`.
 
 ### Parameters
 
@@ -103,25 +99,23 @@ Gets an individual parameter by ID.
 
 ### Response
 
-Same structure as each element of `/parameter`, including `values[]`.
+Same structure as each element of the list, including `values[]`.
 
 ### Navigation
 
 - **→ values**: Embedded in the response as `values[]`
-- **→ versions**: `/parameter/{id}/version`
-- **← application**: `/parameter?nrn={application_nrn}`
+- **→ versions**: `np_list {entity: "parameter/version", params: {id: "<parameter_id>"}}`
+- **← application**: `np_list {entity: "parameter", filters: {nrn: "<application_nrn>"}}`
 
 ### Example
 
-```bash
-np-api fetch-api "/parameter/12345"
-```
+`np_read {entity: "parameter", id: "12345"}`
 
 ---
 
-## @endpoint /parameter/{id}/version
+## @endpoint parameter/version (list)
 
-Lists all available versions of a parameter.
+Lists all available versions of a parameter. Tool: `np_list {entity: "parameter/version", params: {id}}`.
 
 ### Parameters
 
@@ -130,15 +124,7 @@ Lists all available versions of a parameter.
 ### Response
 
 ```json
-{
-  "results": [
-    {
-      "id": 12346,
-      "created_at": "2026-02-12T14:44:02.813Z",
-      "user_id": 12349
-    }
-  ]
-}
+{"results": [{"id": 12346, "created_at": "2026-02-12T14:44:02.813Z", "user_id": 12349}]}
 ```
 
 ### Fields
@@ -149,19 +135,18 @@ Lists all available versions of a parameter.
 
 ### Navigation
 
-- **→ user**: `user_id` → `/user/{user_id}`
+- **→ user**: `user_id` → `np_read {entity: "user", id}`
 
 ### Example
 
-```bash
-np-api fetch-api "/parameter/12345/version"
-```
+`np_list {entity: "parameter/version", params: {id: "12345"}}`
 
 ---
 
-## @endpoint /parameter/{parameterId}/value/{sourceValueId}/compare/{targetValueId}
+## @endpoint parameter/value/compare (read)
 
-Compares two values of the same parameter.
+Compares two values of the same parameter. Tool:
+`np_read {entity: "parameter/value/compare", params: {parameterId, sourceValueId, targetValueId}}`.
 
 ### Parameters
 
@@ -171,9 +156,7 @@ Compares two values of the same parameter.
 
 ### Example
 
-```bash
-np-api fetch-api "/parameter/12345/value/12347/compare/12348"
-```
+`np_read {entity: "parameter/value/compare", params: {parameterId: "12345", sourceValueId: "12347", targetValueId: "12348"}}`
 
 ### Notes
 
@@ -181,48 +164,24 @@ np-api fetch-api "/parameter/12345/value/12347/compare/12348"
 
 ---
 
-## @endpoint /nrn/{nrn}
+## @endpoint nrn (read)
 
-Gets platform-level configuration by NRN.
-
-### Parameters
-
-- `nrn` (path, required): Hierarchical NRN (URL encoded)
-- `ids` (query, required): List of keys to get (comma-separated)
-
-### ID Format
-
-```
-namespace.key
-```
-
-Common namespaces: `global`, `prod`, `staging`
+Gets platform-level configuration by NRN: the key-value store of `nrn.md`. Requires explicit `ids`
+(`namespace.key`, comma-separated; common namespaces `global`, `prod`, `staging`), sent as
+`np_read {entity: "nrn", params: {nrn}, filters: {ids}}`. See `nrn.md`.
 
 ### Response
 
 ```json
 {
   "nrn": "organization=123:account=456",
-  "namespaces": {
-    "global": {
-      "key1": "value1"
-    },
-    "prod": {
-      "key2": "value2"
-    }
-  },
+  "namespaces": {"global": {"key1": "value1"}, "prod": {"key2": "value2"}},
   "omittedKeys": ["nonexistent.key"]
 }
-```
-
-### Example
-
-```bash
-np-api fetch-api "/nrn/organization=1:account=2:namespace=3?ids=global.key1,prod.key2"
 ```
 
 ### Notes
 
 - Requires explicit `ids` - does not return all keys
 - Non-existent keys appear in `omittedKeys`
-- Different from `/parameter` - this is internal platform config
+- Different from `parameter` - this is internal platform config

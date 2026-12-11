@@ -1,18 +1,20 @@
 # Generation Recipes
 
-This file is the **recipe Claude follows directly** to create a new agent skill in the **user's project**, after the wizard finishes. There is no template-rendering script — Claude reads this file, picks the right recipe based on `Agent type` from the state file, and writes each artifact with the `Write` tool, substituting the placeholders with concrete values.
+This file is the **recipe you follow directly** to produce a new agent skill for the **user's project**, after the wizard finishes. There is no template-rendering script: pick the recipe from `Agent type` in the state block and produce each artifact with the `<<TOKEN>>` placeholders substituted by concrete values.
 
-Adapt content where it makes sense — for example, when `Action types` is `dependency_upgrade,config_change`, expand the `case` block in `execute.sh` into real branches (`dependency_upgrade) ... ;;` `config_change) ... ;;`) instead of leaving a `# TODO` comment.
+**You cannot write files here** (`needs CLI: local files`). Return each artifact as a fenced block headed by its path (`.claude/skills/np-governance-agent-<<AGENT_NAME>>/...`), and tell the user to save them from their project root. The shell scripts below are **content the user saves and runs on their machine**, not commands for you to run.
+
+Adapt content where it makes sense: when `Action types` is `dependency_upgrade,config_change`, expand the `case` block in `execute.sh` into real branches (`dependency_upgrade) ... ;;` `config_change) ... ;;`) instead of leaving a `# TODO` comment.
 
 ## Where the agent goes
 
-Generated agents live in the **user's project**, NOT in this repo:
+Generated agents live in the **user's project**, NOT in the plugin repo:
 
 ```
 <user-project>/
 └── .claude/
     ├── state/
-    │   └── agent-<<AGENT_NAME>>.md          # state file (written by Claude at wizard start)
+    │   └── agent-<<AGENT_NAME>>.md          # optional: the state block, saved by the user
     └── skills/
         └── np-governance-agent-<<AGENT_NAME>>/   # ← target dir
             ├── SKILL.md
@@ -20,22 +22,20 @@ Generated agents live in the **user's project**, NOT in this repo:
             └── scripts/
 ```
 
-All `Write` tool calls use **relative paths from cwd**: `.claude/skills/np-governance-agent-<<AGENT_NAME>>/...`. The user invokes the wizard from their project root, so cwd is the project root.
-
-The generated skill is a **project-local skill**, not part of any plugin. We do NOT modify our `bundles.json` or `permissions/permissions.json` — those are build artifacts of the `np-governance` plugin itself.
+The generated skill is a **project-local skill**, not part of any plugin. `bundles.json` and `permissions/permissions.json` of the `np-governance` plugin are build artifacts and are not touched.
 
 ## The discovery problem (why `_lib.sh` exists)
 
-The generated agent's scripts need to call into `np-governance-action-items/scripts/*` (e.g., `ensure_category.sh`, `reconcile_action_items.sh`). Those live inside the installed `np-governance` plugin. But the generated skill is **project-local**, so `${CLAUDE_PLUGIN_ROOT}` is not set when its scripts run.
+The generated agent's scripts call into `np-governance-action-items/scripts/*` (e.g. `ensure_category.sh`, `reconcile_action_items.sh`). Those live inside the installed `np-governance` plugin. But the generated skill is **project-local**, so `${CLAUDE_PLUGIN_ROOT}` is not set when its scripts run.
 
-Solution: every generated agent ships with a small `scripts/_lib.sh` helper that discovers the plugin's path at runtime, regardless of how the script is invoked (Claude, cron, manual `bash`). All other scripts source it.
+Solution: every generated agent ships a small `scripts/_lib.sh` that discovers the plugin's path at runtime, however the script is invoked (Claude, cron, manual `bash`). All other scripts source it.
 
 ## Placeholder convention
 
-When you see `<<TOKEN>>` below, replace it with the value from the state file:
+Replace each `<<TOKEN>>` with the value from the state block:
 
-| Token | State file field |
-|-------|------------------|
+| Token | State field |
+|-------|-------------|
 | `<<AGENT_NAME>>` | Identity → Agent slug |
 | `<<AGENT_TYPE>>` | Identity → Agent type |
 | `<<PROBLEM>>` | Identity → Problem |
@@ -50,11 +50,11 @@ When you see `<<TOKEN>>` below, replace it with the value from the state file:
 | `<<UNIT_NAME>>` | Category → Unit name |
 | `<<UNIT_SYMBOL>>` | Category → Unit symbol |
 | `<<METADATA_KEY>>` | Idempotency → Primary metadata key |
-| `<<ACTION_TYPES>>` | Execution → Action types (CSV — expand into individual `case` branches) |
+| `<<ACTION_TYPES>>` | Execution → Action types (CSV, expand into individual `case` branches) |
 | `<<NRN_DEFAULT>>` | Frequency → Default NRN |
-| `<<TIMESTAMP>>` | current ISO8601 (`date -u +"%Y-%m-%dT%H:%M:%SZ"`) |
+| `<<TIMESTAMP>>` | the current ISO8601 UTC time |
 
-## Files to create per agent type
+## Files to produce per agent type
 
 | File | detector | executor | both |
 |------|:--------:|:--------:|:----:|
@@ -68,7 +68,7 @@ When you see `<<TOKEN>>` below, replace it with the value from the state file:
 | `scripts/execute.sh` |   | ✓ | ✓ |
 | `scripts/run_once.sh` | ✓ | ✓ | ✓ |
 
-After writing all scripts: `chmod +x .claude/skills/np-governance-agent-<<AGENT_NAME>>/scripts/*.sh`
+After saving the scripts, the user runs: `chmod +x .claude/skills/np-governance-agent-<<AGENT_NAME>>/scripts/*.sh`
 
 ---
 
@@ -134,6 +134,8 @@ allowed-tools: Bash(./.claude/skills/np-governance-agent-<<AGENT_NAME>>/scripts/
 This agent depends on the `np-governance` plugin being installed (it provides `np-governance-action-items` and `np-api`, which the scripts call into via `_lib.sh` discovery). If you see `cannot locate np-governance-action-items scripts`, install the plugin or set `NP_GOVERNANCE_AI_SCRIPTS=/absolute/path/to/np-governance-action-items/scripts`.
 ```
 
+The generated skill is for a local agent that has a shell: its scripts and `allowed-tools` are correct as they are. Do not rewrite them to `np_*` calls.
+
 ---
 
 ## Template: docs/overview.md
@@ -171,7 +173,7 @@ Edit `scripts/detect.sh` (and/or `scripts/execute.sh`) with your domain-specific
 
 ## Template: docs/detect.md (only for detector / both)
 
-```markdown
+````markdown
 # Detection logic
 
 The detector for `<<AGENT_NAME>>` is in `scripts/detect.sh`. It scans for problems,
@@ -184,7 +186,7 @@ Look for the comment `# TODO: replace with real scan` in `detect.sh` and replace
 it with your actual scanning logic. The output must be a JSON array where each
 element has at least:
 
-\`\`\`json
+```json
 {
   "title": "human readable title",
   "priority": "high|medium|low",
@@ -193,12 +195,12 @@ element has at least:
     "<<METADATA_KEY>>": "<unique-value>"
   }
 }
-\`\`\`
+```
 
 The `<<METADATA_KEY>>` value must be a **string** — the list endpoint filters
 metadata with type-sensitive JSONB containment, so a numeric key would never
 match an existing item and reconcile would create duplicates on every run.
-```
+````
 
 ---
 
@@ -226,7 +228,7 @@ and `RESULT_MSG`.
 
 ## Template: scripts/_lib.sh (always)
 
-This is the discovery helper sourced by every other script in the generated agent. It locates the `np-governance-action-items/scripts` directory regardless of whether `${CLAUDE_PLUGIN_ROOT}` is set.
+The discovery helper sourced by every other script in the generated agent. It locates `np-governance-action-items/scripts` whether or not `${CLAUDE_PLUGIN_ROOT}` is set.
 
 ```bash
 #!/bin/bash
@@ -463,13 +465,13 @@ echo "[<<AGENT_NAME>>] cycle complete"
 
 ---
 
-## After writing files
+## After producing the files
 
-1. `chmod +x .claude/skills/np-governance-agent-<<AGENT_NAME>>/scripts/*.sh`
-2. Update the state file: append generated paths under `## Generated artifacts`, set `**Current phase**: validation`.
-3. Run `validate_generated.sh .claude/skills/np-governance-agent-<<AGENT_NAME>> --state-file .claude/state/agent-<<AGENT_NAME>>.md`
-4. If validation passes, the state file is auto-marked `phase: complete`. Report a summary to the user with:
-   - Path of the generated skill
-   - Where to put real scan / action handler logic
+1. Update the state block: list the produced paths under `## Generated artifacts`, set `**Current phase**: validation`.
+2. Review the content against `docs/post-generation-checks.md` (no script can run here).
+3. If the review passes, set the phase to `complete`. Report to the user:
+   - The path where to save the skill and the fenced files
+   - Where to put the real scan / action handler logic
    - How to test: `.claude/skills/np-governance-agent-<<AGENT_NAME>>/scripts/run_once.sh "<NRN>"`
-   - Reminder that the np-governance plugin must be installed (or `NP_GOVERNANCE_AI_SCRIPTS` exported) for the agent to find its dependencies at runtime.
+   - `chmod +x` on the scripts
+   - That the np-governance plugin must be installed (or `NP_GOVERNANCE_AI_SCRIPTS` exported) for the agent to find its dependencies at runtime.

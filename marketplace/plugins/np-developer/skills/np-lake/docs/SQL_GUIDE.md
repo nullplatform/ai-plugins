@@ -52,18 +52,7 @@ WHERE nrn LIKE 'organization={org_id}:account={acct_id}:namespace={ns_id}:applic
 
 ## Output Formats
 
-The script appends `FORMAT JSONEachRow` by default. To change:
-
-```bash
-# Pretty table (good for exploration)
-${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh --format pretty "SELECT ..."
-
-# TSV output
-${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh --format tsv "SELECT ..."
-
-# JSON (default)
-${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh "SELECT ..."
-```
+`np_lake_query` returns the rows itself; there is no `--format` option and no `FORMAT` clause to append. Do not add one to the SQL. From the result, take the columns you need and present them (a table for exploration, or the rows as returned).
 
 ## Date Functions
 
@@ -300,7 +289,4 @@ GROUP BY status
 
 ## Save Results
 
-```bash
-# Save to JSON file
-${CLAUDE_PLUGIN_ROOT}/skills/np-lake/scripts/ch_query.sh "SELECT ..." output.json
-```
+`np_lake_query` cannot write files. If the user wants the results saved, return them in the reply (JSON or a table) for the user to save.

@@ -10,7 +10,7 @@ Governance & workflow authoring on the Nullplatform engine: query and operate on
 
 ### np-api
 
-description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to api.nullplatform.com. Provides centralized API access with authentication and token management.
+description: This skill should be used when the user asks to "query the nullplatform API", "check authentication", "fetch API data", "search endpoints", "describe an endpoint", "set up project context", "which application is this repo", "pin this repo to an application", mentions a .np folder, or needs to make any programmatic call to nullplatform. Finds the operation for a request and runs it through the nullplatform MCP tools.
 
 ### np-lake
 
@@ -18,7 +18,7 @@ description: Query nullplatform Customer Lake. Use for cross-entity relationship
 
 ### np-workflow
 
-description: Build, publish, run, and debug workflows on the Nullplatform workflow engine via REST API. Use when the user asks to "create a workflow", "publish a workflow", "list workflow plugins", "trigger a webhook", "check an execution", "manage workflow secrets", "scaffold a workflow YAML", or any workflow-engine task. Requires NP_TOKEN or NP_API_KEY (same as np-api); NP_WORKFLOW_URL only for self-hosted engines (defaults to api.nullplatform.com).
+description: Build, publish, run, and debug workflows on the Nullplatform workflow engine. Use when the user asks to "create a workflow", "publish a workflow", "list workflow plugins", "trigger a webhook", "check an execution", "manage workflow secrets", "scaffold a workflow YAML", or any workflow-engine task.
 
 ### np-governance-action-items
 
@@ -26,11 +26,11 @@ description: Operate on Nullplatform Governance Action Items - list, create, upd
 
 ### np-governance-agent-builder
 
-description: Guided wizard to generate new Nullplatform Governance Action Item agents (detectors, executors, or both) inside the user's project. Use when the user says "create a governance agent", "new action item agent", "build a detector for X", "generar executor", or invokes /np-governance-create-action-item-agent.
+description: Guided wizard to generate new Nullplatform Governance Action Item agents (detectors, executors, or both) for the user's project. Use when the user says "create a governance agent", "new action item agent", "build a detector for X", "generar executor", or invokes /np-governance-create-action-item-agent.
 
 ### np-report
 
-description: Generate, modify, and persist nullplatform dynamic reports (dashboards) to the Reports API. Use whenever the user asks to create, update, list, publish, or delete a report/dashboard/visualization/metrics view backed by the nullplatform Customer Lake. Generates the full report definition JSON (JSON Schema + ui_schema + SQL queries) itself — no MCP — validates queries best-effort against the Lake, and saves a draft via the Reports API.
+description: Generate, modify, and persist nullplatform dynamic reports (dashboards) to the Reports API. Use whenever the user asks to create, update, list, publish, or delete a report/dashboard/visualization/metrics view backed by the nullplatform Customer Lake. Generates the full report definition JSON (JSON Schema + ui_schema + SQL queries) itself, validates queries best-effort against the Lake, and saves a draft via the Reports API.
 
 ### np-checklist
 
@@ -38,11 +38,11 @@ description: Author, link, test and read Nullplatform approval checklists, and a
 
 ### np-catalog
 
-description: The nullplatform catalog — building it and reading it. Building — specifications, instances (entities), relations (belongs_to, has_one, has_many, many_to_many), interceptors, events, custom actions, authorization, modeling an org's data as a graph, ingesting repos, docs, runbooks or services into a knowledge base, semantic fields and embeddings. Reading — any question answerable from records already in the catalog — analysing, reporting on, counting, comparing, auditing or explaining deployments, releases, services, applications, incidents or documents. Covers "give me the deployment analysis", "what shipped last month", "what changed across our services", "how many X by Y", "is this field trustworthy". Use it whenever a question could be answered from catalog data, even if the user never says "catalog", never names the API, and only asks for an analysis, summary or report. Also use when a spec change or ingest misbehaves. Requires NP_TOKEN or NP_API_KEY (same auth as np-api).
+description: The nullplatform catalog — building it and reading it. Building — specifications, instances (entities), relations (belongs_to, has_one, has_many, many_to_many), interceptors, events, custom actions, authorization, modeling an org's data as a graph, ingesting repos, docs, runbooks or services into a knowledge base, semantic fields and embeddings. Reading — any question answerable from records already in the catalog — analysing, reporting on, counting, comparing, auditing or explaining deployments, releases, services, applications, incidents or documents. Covers "give me the deployment analysis", "what shipped last month", "what changed across our services", "how many X by Y", "is this field trustworthy". Use it whenever a question could be answered from catalog data, even if the user never says "catalog", never names the API, and only asks for an analysis, summary or report. Also use when a spec change or ingest misbehaves.
 
 ### np-rules
 
-description: Shared rule and reference files consumed by other nullplatform skills via `@${CLAUDE_PLUGIN_ROOT}/skills/np-rules/{rules,references}/*.md`. This skill is a dependency container, not a user-facing skill — other skills auto-load its files through `@` file inclusion. Do not invoke directly from user intent.
+description: Shared rule and reference files that other nullplatform skills point to (`rules/`, `references/`). This skill is a dependency container, not a user-facing skill. Do not invoke directly from user intent.
 
 ## Installation
 
@@ -83,21 +83,9 @@ This plugin requires the following permissions:
   "Bash(./.claude/skills/np-api/scripts/fetch_np_api_url.sh:*)",
   "Bash(./.claude/skills/np-api/scripts/np-api.sh:*)",
   "Bash(./.claude/skills/np-api/scripts/np-context.sh:*)",
-  "Bash(./.claude/skills/np-catalog/scripts/catalog-api.sh:*)",
   "Bash(./.claude/skills/np-checklist/scripts/*.sh:*)",
   "Bash(./.claude/skills/np-governance-action-items/scripts/*.sh:*)",
   "Bash(./.claude/skills/np-governance-agent-builder/scripts/*.sh:*)",
-  "Bash(./.claude/skills/np-lake/scripts/ch_query.sh:*)",
-  "Bash(./.claude/skills/np-lake/scripts/check_ch_auth.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/execution.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/ping.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/plugins.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/publish.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/run.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/scaffold.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/trigger.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/workflow-api.sh:*)",
-  "Bash(./.claude/skills/np-workflow/scripts/workflows.sh:*)",
   "Skill(np-api)",
   "Skill(np-api:*)",
   "Skill(np-catalog)",

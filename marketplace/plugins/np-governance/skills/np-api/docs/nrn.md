@@ -1,7 +1,7 @@
 # NRN (Nullplatform Resource Name)
 
 NRN is a unique hierarchical identifier for any resource in Nullplatform (similar to AWS ARN).
-In addition to identifying resources, the `/nrn/` endpoint functions as a hierarchical key-value store
+In addition to identifying resources, the `nrn` entity functions as a hierarchical key-value store
 with automatic inheritance.
 
 **DEPRECATION NOTE**: The NRN as key-value store may be removed in the future.
@@ -28,36 +28,32 @@ Many entities are created at an NRN level and cascade to children:
 |--------|----------|---------|
 | Dimension | Yes | Created at org, visible in all accounts/namespaces/apps |
 | Entity Hook Action | Yes | Created at account, applies to all account apps |
-| Notification Channel | Yes (with showDescendants) | Created at account, visible with `showDescendants=true` |
+| Notification Channel | Yes (descendants listing) | Created at account, visible when listing with descendants |
 | Runtime Configuration | Yes | Created at a level, affects scopes that match dimensions |
 | Approval Action | Yes | Created at account, applies to all account apps |
 
 **Parent-child rule for Dimensions**: The same dimension cannot exist in both parent AND child.
 It can exist in siblings (two different accounts).
 
-## @endpoint /nrn/{nrn_string}
+## @endpoint nrn (read)
 
 Reads values from the hierarchical key-value store. Values are inherited and merged from upper
-levels.
+levels. Tool: `np_read {entity: "nrn", params: {nrn: "<nrn>"}, filters: {ids: "global.key1,global.key2"}}`.
 
 ### Parameters
-- `nrn_string` (path, required): Complete NRN (NOT URL-encoded in the path)
+- `nrn` (path, required): Complete NRN
 - `ids` (query, **required**): Comma-separated list of keys
 - `output_json_values` (query): `true` to parse JSON instead of returning strings
 - `no-merge` (query): `true` to get only values from this level, without inheritance
 - `profile` (query): Profile name to apply
 
-### Example
-```bash
-# Read specific values
-np-api fetch-api "/nrn/organization=1:account=2?ids=key1,key2"
+All of them go in `filters`. Without `ids` the API answers 400. Prefer providers / platform
+settings (`np_list {entity: "provider", …}`) for new configuration, as the note below recommends.
 
-# Without inheritance (only this level)
-np-api fetch-api "/nrn/organization=1:account=2?ids=key1&no-merge=true"
-
-# With profile
-np-api fetch-api "/nrn/organization=1:account=2?ids=key1&profile=my-profile"
-```
+### Example (what the original sent)
+- Specific values: `nrn=organization=1:account=2`, `ids=key1,key2`
+- Without inheritance: add `no-merge=true`
+- With profile: add `profile=my-profile`
 
 ### Inheritance and merge
 
@@ -76,17 +72,10 @@ When reading a key at a child NRN:
 
 ---
 
-## @endpoint /nrn/{nrn_string}/available_profiles
+## @endpoint nrn available profiles (no tool)
 
-Lists available profiles for an NRN.
-
-### Parameters
-- `nrn_string` (path, required): Complete NRN
-
-### Example
-```bash
-np-api fetch-api "/nrn/organization=1:account=2/available_profiles"
-```
+Lists available profiles for an NRN. `needs CLI: listing the profiles available for an NRN` —
+no tool does it yet; ask the user for the profile name to pass as `profile` in the `nrn` read.
 
 ### Notes
 - Profiles allow cross-cutting configuration (e.g., per-environment configuration)
@@ -100,20 +89,12 @@ np-api fetch-api "/nrn/organization=1:account=2/available_profiles"
 
 Some endpoints support wildcards to scan levels:
 
-```bash
-# All org accounts (dimension, service, etc.)
-GET /dimension?nrn=organization%3D1%3Aaccount%3D*
-
-# All org services
-GET /service?nrn=organization%3D1%3Aaccount%3D*&limit=1500
-```
+- All org accounts' dimensions: `np_list {entity: "dimension", filters: {nrn: "organization=1:account=*"}}`
+- All org services: `np_list {entity: "service", filters: {nrn: "organization=1:account=*", limit: 1500}}`
 
 The `*` wildcard replaces the ID at a level and returns results from all children.
 
-## URL Encoding
+## Encoding
 
-In query params, the NRN must be URL-encoded:
-- `=` → `%3D`
-- `:` → `%3A`
-
-In path params (`/nrn/{nrn_string}`), the NRN goes without encoding.
+Pass NRNs as plain strings in `filters`, `params` and `id`; the server encodes them for query and
+path. Never pre-encode (`%3D`, `%3A`).

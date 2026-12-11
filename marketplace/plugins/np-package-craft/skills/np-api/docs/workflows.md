@@ -1,10 +1,10 @@
 # Workflows (Approvals, Notifications, Templates)
 
-Workflow and configuration entities.
+Workflow and configuration entities. (The `workflows/*` entities of the workflow engine are in `skills/np-workflow`.)
 
-## @endpoint /approval/{id}
+## @endpoint approval (read)
 
-Gets details of an approval.
+Gets details of an approval. Tool: `np_read {entity: "approval", id}`.
 
 ### Parameters
 - `id` (path, required): Approval ID
@@ -50,14 +50,12 @@ Gets details of an approval.
   - `namespace`, `account`, `organization`: Organizational hierarchy
 
 ### Navigation
-- **→ deployment**: `entity_id` → `/deployment/{entity_id}` (when `entity_name` is `deployment`)
-- **→ user**: `user_id` → `/user/{user_id}`
-- **← deployment NRN**: `/approval?nrn={deployment_nrn_encoded}`
+- **→ deployment**: `entity_id` → `np_read {entity: "deployment", id}` (when `entity_name` is `deployment`)
+- **→ user**: `user_id` → `np_read {entity: "user", id}`
+- **← deployment NRN**: `np_list {entity: "approval", filters: {nrn: "<deployment nrn>"}}`
 
 ### Example
-```bash
-np-api fetch-api "/approval/12345"
-```
+`np_read {entity: "approval", id: "12345"}`
 
 ### Supported entity/action combinations
 
@@ -89,9 +87,9 @@ np-api fetch-api "/approval/12345"
 | Status | Description |
 |--------|-------------|
 | `pending` | Approved but not started yet |
-| `executing` | Execution in progress. An `executing` for more than 60 s (the API measures it from the row's last write, which the approval JSON does not carry: `/can_execute` answers `true` for a stale one) has no live executor left: `POST /approval/{id}/execute` starts it again, or `POST /approval/{id}/cancel` cancels it |
+| `executing` | Execution in progress. An `executing` for more than 60 s (the API measures it from the row's last write, which the approval JSON does not carry: the can-execute check answers `true` for a stale one) has no live executor left: `np_create {entity: "approval/execute", id: "<approval_id>"}` starts it again, or `np_create {entity: "approval/cancel", id: "<approval_id>"}` cancels it (writes: confirm with the user first) |
 | `success` | Successfully executed |
-| `failed` | Execution failed. `POST /approval/{id}/execute` retries it, in both modes |
+| `failed` | Execution failed. `np_create {entity: "approval/execute", id: "<approval_id>"}` retries it, in both modes |
 | `expired` | Expired without executing (exceeded `allowed_time_to_execute`) |
 
 ### Secret visibility (parameter:read-secrets)
@@ -105,82 +103,74 @@ to secret parameter values. Flow:
 
 ### Notes
 - `status: approved` + `execution_status: pending` = approved but waiting for deployment to start ("Start deployment" in the UI)
-- `status: auto_approved` + `execution_status: pending` = a checklist approval whose specification does not start the action on its own (`definition.execution_trigger: explicit`, the default): it also waits for the Start. `GET /approval/{id}/checklist` → `execution.on_approval` says whether a checklist approval starts on its own (`execute`) or waits (`wait`)
+- `status: auto_approved` + `execution_status: pending` = a checklist approval whose specification does not start the action on its own (`definition.execution_trigger: explicit`, the default): it also waits for the Start. `np_list {entity: "approval/checklist", params: {id}}` → `execution.on_approval` says whether a checklist approval starts on its own (`execute`) or waits (`wait`)
 - `status: approved` / `auto_approved` + `execution_status: executing` or `success` = approved and deployment already started
 - `policy_context.action: manual` indicates policies didn't pass and human approval was required
 - `policy_context.action: auto` indicates policies passed and it was auto-approved
 - The `context` is an immutable snapshot from the approval moment - useful for auditing
 - **Policy operators**: Conditions use MongoDB syntax: `$gte`, `$lte`, `$eq`, `$or`, `$nor`, `$and`
 - **Selectors**: Act as pre-filters before evaluating conditions. Determine if the policy applies to the request
-- **Scopes**: When `entity_name` is `scope`, the approval is generated when creating a scope that doesn't meet the organization's policies (e.g., memory out of range, incorrect scope_type, scheduled_stop disabled). See `np-developer-actions/docs/scopes.md` Step 5 for querying policies before creating scopes
+- **Scopes**: When `entity_name` is `scope`, the approval is generated when creating a scope that doesn't meet the organization's policies (e.g., memory out of range, incorrect scope_type, scheduled_stop disabled). See `skills/np-developer-actions`, `docs/scopes.md`, Step 5, for querying policies before creating scopes
 
 ---
 
-## @endpoint /approval
+## @endpoint approval (list)
 
-Lists approvals with filters.
+Lists approvals with filters. Tool: `np_list {entity: "approval", filters: {nrn, …}}`.
 
 ### Parameters
-- `nrn` (query, required): Resource NRN (URL-encoded). Supports NRN at different levels:
+- `nrn` (query, required): Resource NRN. Supports NRN at different levels:
   - **Application NRN**: returns all app approvals (scopes + deployments)
   - **Deployment NRN**: returns approvals for a specific deployment
   - **Scope NRN**: returns approvals for a specific scope
+- also declared: `entity_name`, `entity_action`, `status`, `approval_action_id`, `dimensions`
 
 ### Response
 ```json
-{
-  "paging": {"total": 1, "offset": 0, "limit": 30},
-  "results": [...]
-}
+{"paging": {"total": 1, "offset": 0, "limit": 30}, "results": [...]}
 ```
 
-Each result has the same structure as `/approval/{id}`.
+Each result has the same structure as `np_read approval`.
 
 ### Example
-```bash
-# Search approvals for a specific deployment
-np-api fetch-api "/approval?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>%3Anamespace%3D<ns_id>%3Aapplication%3D<app_id>%3Ascope%3D<scope_id>%3Adeployment%3D<deployment_id>"
-
-# Search all approvals for an application (includes scopes and deployments)
-np-api fetch-api "/approval?nrn=organization%3D<org_id>%3Aaccount%3D<acc_id>%3Anamespace%3D<ns_id>%3Aapplication%3D<app_id>"
-```
+- Approvals of a deployment: `np_list {entity: "approval", filters: {nrn: "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>:scope=<scope_id>:deployment=<deployment_id>"}}`
+- All approvals of an application (scopes and deployments): the same with the NRN cut at `application=<app_id>`
 
 ### Notes
-- The NRN must be URL-encoded (replace `=` with `%3D` and `:` with `%3A`)
 - Use the deployment NRN (not just the ID) to filter approvals
-- **To discover scope policies**: use application-level NRN to get previous approvals and extract `policy_context.policies[]` with the conditions the organization evaluates
-- Direct listing without NRN may return 403 (unauthorized)
-- Returns the same detail level as individual GET, including `policy_context` and `context`
+- **To discover scope policies**: use the application-level NRN to get previous approvals and take `policy_context.policies[]` with the conditions the organization evaluates
+- Listing without NRN may return 403 (unauthorized)
+- Returns the same detail level as the individual read, including `policy_context` and `context`
 
 ---
 
-## @endpoint /approval/{id}/execute
+## @endpoint approval/execute (create)
 
 Starts the action of an approved approval by sending the callback the entity registered with it
 (for a deployment, the call that moves it to `creating`). This is the endpoint behind the
 "Start deployment", "Create scope" and "Apply changes" buttons in the UI. It does not approve.
 
-### Parameters
-- `id` (path, required): Approval ID
+Tool: `np_create {entity: "approval/execute", id: "<approval_id>"}`. It is a write: confirm with the user first; it goes
+through only if this connection's token allows it.
 
 ### Request
-- **Method**: POST
-- **Body**: `{}` (empty)
+- **Method**: POST, **Body**: `{}` (empty)
 
 ### Behavior
 
-First rule that applies (the same rules `/approval/{id}/can_execute` answers with):
+First rule that applies (the same rules the can-execute check answers with, see `approval can execute` below):
 
 1. **Already executed** — `execution_status: success`, or `executing` for less than 60 s (the API
-   measures it from the row's last write, which the approval JSON does not carry: `/can_execute`
+   measures it from the row's last write, which the approval JSON does not carry: the can-execute check
    answers `true` for a stale one), on an approval with a registered callback, with or without an
    execution window →
    `200` with the approval as it is: no save, no second callback, no propagation to a group's
    children.
 2. **Cannot execute** for any other reason → `400 CANNOT_EXECUTE`: the body reads
    `"The approval request cannot be executed"` (`detail: null`); the reason is not in it:
-   `GET /approval/{id}/can_execute` → `message` gives it (`Approval is not approved` on a
-   `pending`: approve it through its channel first).
+   the can-execute check's `message` gives it (`Approval is not approved` on a
+   `pending`: approve it through its channel first); work it out from the table under
+   `approval can execute` below.
 3. **Claim.** The row is taken with a compare-and-set (`pending` | `failed` | `executing` older
    than 60 s → `executing`). Exactly one caller wins, so the callback is sent once per approval
    even when two Starts, a pipeline, a reviewer's reply or the policy engine race for it. A caller
@@ -197,14 +187,8 @@ execute marks it `success`.
 
 ### Response
 
-Returns the approval (same structure as GET `/approval/{id}`), with `execution_status` as it
+Returns the approval (same structure as `np_read approval`), with `execution_status` as it
 ended: `success` or `failed` after the callback, or unchanged when the call was a no-op.
-
-### Example
-```bash
-# NOTE: This is a POST, not a GET. Use from np-developer-actions:
-action-api.sh exec-api --method POST --data '{}' "/approval/<approval_id>/execute"
-```
 
 ### Notes
 - Empty body (`{}`) - no additional parameters required
@@ -213,15 +197,20 @@ action-api.sh exec-api --method POST --data '{}' "/approval/<approval_id>/execut
 - An `executing` older than 60 s means whatever was executing it died mid-callback: an execute
   takes it again and sends the callback again, even if the previous one had landed
 - In checklist mode the approval may have started on its own (`definition.execution_trigger`):
-  read `execution.on_approval` on `GET /approval/{id}/checklist`, or ask `/can_execute`, before
+  read `execution.on_approval` with `np_list {entity: "approval/checklist", params: {id}}`, or work out the can-execute answer (table below), before
   offering a Start
-- **This is the correct path to start an approved deployment** (instead of direct PATCH to deployment)
+- **This is the correct path to start an approved deployment** (instead of a direct PATCH to the deployment)
+- What the server does have: `np_create {entity: "approval/approve", id, body}` and `approval/deny` (they take a `token`; see `np_describe {entity: "approval/approve", include_body_schema: true}`) — those decide the approval, they do not start the deployment. Writes; confirm with the user.
 
 ---
 
-## @endpoint /approval/{id}/can_execute
+## @endpoint approval can execute (no tool)
 
-Tells whether `POST /approval/{id}/execute` would start the approval's action now.
+Tells whether an execute (`np_create {entity: "approval/execute", id: "<approval_id>"}`) would start the approval's action now.
+
+`needs CLI: asking whether an approval can be executed` — no tool does it yet, so `np_read` /
+`np_list` cannot reach it. Work out the answer from the table below with `np_read {entity: "approval", id}`
+(`status`, `execution_status`, whether the entity registered a callback).
 
 ### Parameters
 - `id` (path, required): Approval ID
@@ -242,16 +231,11 @@ Tells whether `POST /approval/{id}/execute` would start the approval's action no
 An approval with no registered callback (`parameter:read-secrets`) skips the "already executed"
 and the retryable rows: its execution window is the access to the secret.
 
-### Example
-```bash
-np-api fetch-api "/approval/<approval_id>/can_execute"
-```
-
 ---
 
-## @endpoint /notification/channel/{id}
+## @endpoint notification/channel (read)
 
-Gets details of a notification channel.
+Gets details of a notification channel. Tool: `np_read {entity: "notification/channel", id}`.
 
 ### Parameters
 - `id` (path, required): Channel ID
@@ -259,47 +243,40 @@ Gets details of a notification channel.
 ### Response
 - `id`: Numeric ID
 - `name`: Channel name
-- `type`: slack | email | webhook
+- `type`: slack | email | webhook (agent channels: `agent`, `http`, see `infrastructure.md`)
 - `status`: Status
 - `nrn`: Context NRN
 - `configuration`: Type-specific config
 
-### Domain
-```
-https://notifications.nullplatform.com/notification/channel/{id}
-```
-
 ### Example
-```bash
-np-api fetch-api "https://notifications.nullplatform.com/notification/channel/456"
-```
+`np_read {entity: "notification/channel", id: "456"}` (the notifications host is resolved by the server)
 
 ---
 
-## @endpoint /notification/channel
+## @endpoint notification/channel (list)
 
-Lists notification channels.
+Lists notification channels. Tool: `np_list {entity: "notification/channel", filters: {nrn, …}}`.
 
 ### Parameters
 - `nrn` (query, required): Base NRN
-- `showDescendants` (query): **camelCase** - includes channels from lower hierarchy
+- `type` (query): declared by the server
+- `showDescendants` (query): **camelCase** - includes channels from lower hierarchy. Not declared by
+  the server's catalog for this operation: if it is reported as ignored, list level by level (one NRN per account/namespace) or ask the user for the channel id.
 - `limit` (query): Maximum results
 
 ### Example
-```bash
-np-api fetch-api "https://notifications.nullplatform.com/notification/channel?nrn=organization%3D1&showDescendants=true&limit=500"
-```
+`np_list {entity: "notification/channel", filters: {nrn: "organization=1"}}` (the list takes only `nrn` and `type`: channels of child NRNs are listed per NRN)
 
 ### Notes
 - Use `showDescendants` (**camelCase**) NOT `show_descendants`
-- Inconsistent with `/provider` which uses snake_case
-- Without `showDescendants=true` only returns channels at the specified NRN level
+- Inconsistent with `provider` which uses snake_case
+- Without `showDescendants` only returns channels at the specified NRN level
 
 ---
 
-## @endpoint /template/{id}
+## @endpoint template (read)
 
-Gets details of an application template.
+Gets details of an application template. Tool: `np_read {entity: "template", id}`.
 
 ### Parameters
 - `id` (path, required): Template ID (may be name with version)
@@ -314,42 +291,27 @@ Gets details of an application template.
 - `resources`: Default resources
 
 ### Example
-```bash
-np-api fetch-api "/template/react_18.2.0"
-```
+`np_read {entity: "template", id: "react_18.2.0"}`
 
 ---
 
-## @endpoint /template
+## @endpoint template (list)
 
-Lists available templates.
-
-### Example
-```bash
-np-api fetch-api "/template"
-```
+Lists available templates. Tool: `np_list {entity: "template", filters: {…}}` (params in `applications.md`).
 
 ---
 
-## @endpoint /report
+## @endpoint report (list)
 
-Lists available reports (analytics and compliance).
-
-### Domain
-```
-https://reports.nullplatform.com/report
-```
-
-### Example
-```bash
-np-api fetch-api "https://reports.nullplatform.com/report"
-```
+Lists available reports (analytics and compliance). Tool: `np_list {entity: "report", filters: {…}}`;
+one report: `np_read {entity: "report", id}`. The reports host is resolved by the server. Report
+management flows: `skills/np-report`.
 
 ---
 
-## @endpoint /user/{id}
+## @endpoint user (read)
 
-Gets details of a user.
+Gets details of a user. Tool: `np_read {entity: "user", id}`.
 
 ### Parameters
 - `id` (path, required): User ID
@@ -368,17 +330,10 @@ Gets details of a user.
 - `nullmachineusers+ephemeral-scopes@nullplatform.io` - Auto-stop scheduler
 
 ### Example
-```bash
-np-api fetch-api "/user/12346"
-```
+`np_read {entity: "user", id: "12346"}`
 
 ---
 
-## @endpoint /user
+## @endpoint user (list)
 
-Lists users.
-
-### Example
-```bash
-np-api fetch-api "/user"
-```
+Lists users. Tool: `np_list {entity: "user", filters: {…}}` (declared: `organization_id`, `email`, `first_name`, `last_name`, `status`, `type`, `id`, `limit`, `offset`).

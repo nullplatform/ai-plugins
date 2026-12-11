@@ -116,8 +116,9 @@ Schema opcional que describe `user_metadata` para que la UI renderice un form. *
 
 ## Ejemplo combinado
 
+Body de `np_create {entity: "action_item/suggestions", id: "abc", body}`:
+
 ```json
-POST /governance/action_item/abc/suggestions
 {
   "created_by": "agent:vuln-scanner",
   "owner": "executor:pr-creator",

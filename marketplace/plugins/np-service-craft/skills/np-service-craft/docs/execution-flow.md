@@ -53,7 +53,7 @@ User creates service in UI
   -> the service's channel is a GITHUB channel (type github, filtered by spec slug)
   -> Notification API calls GitHub: POST /repos/<account>/<repository>/actions/workflows/<workflow_id>/dispatches
      {ref: <reference>, inputs: {context: <notification JSON>}}
-     |-- /notification/<id>/result stores GitHub's HTTP status: 204 = accepted, NOT executed
+     |-- the notification's `results` store GitHub's HTTP status: 204 = accepted, NOT executed
   -> GitHub starts the workflow on <reference>
      |-- the job exports NP_ACTION_CONTEXT = inputs.context
      |-- NULLPLATFORM_API_KEY comes from a repo/Environment secret (no bridge needed)

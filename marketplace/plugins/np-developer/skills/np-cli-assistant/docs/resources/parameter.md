@@ -102,5 +102,5 @@ Create and manage parameters (application and scope configuration values).
 
 | Operation | Alternative |
 |-----------|-------------|
-| `parameter patch` | Use `PATCH /parameter/:id` via API |
-| `parameter value compare` | Use API instead |
+| `parameter patch` | Use `np_patch {entity: "parameter", id, body}` |
+| `parameter value compare` | Use `np_read {entity: "parameter/value/compare", params: {parameterId, sourceValueId, targetValueId}}` |

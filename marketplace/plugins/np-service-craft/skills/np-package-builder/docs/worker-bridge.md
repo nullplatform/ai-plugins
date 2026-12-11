@@ -31,6 +31,8 @@ ENV NP_PACKAGE_NAME=my-service \
   runs as root by design (Trivy AVD-DS-0002 is suppressed with a documented
   `.trivyignore` in these repos — inherit it, don't re-litigate).
 
+Building the image needs CLI: docker. The Dockerfile is content to hand the user.
+
 ## The entrypoint dispatch (what actually runs)
 
 The entrypoint script:
@@ -40,7 +42,8 @@ The entrypoint script:
 2. Routes by action to a handler under `$NP_SERVICE_PATH` (e.g.
    `service/scope/entrypoint` → `Executing scope action=create-scope`).
 3. Handlers run workflows:
-   `np service workflow exec --workflow $NP_SERVICE_PATH/scope/workflows/create.yaml --build-context --include-secrets`.
+   `np service workflow exec --workflow $NP_SERVICE_PATH/scope/workflows/create.yaml --build-context --include-secrets`
+   (this runs inside the worker image, not on this server).
 
 So a worker-bridge package = directory of `workflows/*.yaml` + scripts, and the
 np CLI inside the image executes them with full platform context. The CLI is
@@ -51,17 +54,16 @@ never a floating channel.
 
 Repos on this model use `actions-nullplatform/release-publish-oci.yml@main`:
 release-please cuts the version → docker buildx (multi-arch) pushes to ECR →
-finalize registers the artifact:
-
-```
-np artifact create --nrn $NP_ARTIFACT_NRN --type oci_image \
-  --registry <host-only> --repository <path> --digest $DIGEST \
-  --tag $IMAGE_TAG --changelog-file <release-notes> \
-  --annotation org.opencontainers.image.source=… \
-  --annotation org.opencontainers.image.revision=<tag commit> \
-  --annotation org.opencontainers.image.version=<git tag> \
-  --visible-to "organization=*"
-```
+finalize registers the artifact. The finalize step is the CLI's
+`np artifact create --nrn $NP_ARTIFACT_NRN --type oci_image --registry <host-only>
+--repository <path> --digest $DIGEST --tag $IMAGE_TAG --changelog-file <release-notes>
+--annotation org.opencontainers.image.source=… --annotation
+org.opencontainers.image.revision=<tag commit> --annotation
+org.opencontainers.image.version=<git tag> --visible-to "organization=*"`
+(runs in the repo's CI, needs CLI). Registering the same artifact from here is
+`np_create {entity: "artifacts", body: {…}}` (a write, confirm first; fields from
+`np_describe {entity: "artifacts", include_body_schema: true}`). To check what CI
+registered: `np_list {entity: "artifacts", filters: {visible_to: "<nrn>", type: "oci_image"}}`.
 
 Everything is chained in ONE run because release-please tags with
 `GITHUB_TOKEN` and bot-token events never trigger other workflows. Recovery:
@@ -105,3 +107,8 @@ them). What the templates do not do for you:
   [Sample services](https://docs.nullplatform.com/docs/services/sample-services), one row
   per spec; a scope in [Sample scopes](https://docs.nullplatform.com/docs/agent-backed-scopes/sample-scopes), one row per scope type.
   Don't add it by hand.
+
+Setting the repo variable/secrets, PRs and GitHub repo settings are GitHub-side work
+(needs CLI: git/gh): hand the user the steps. From here you can check the result with
+`np_list {entity: "artifacts", filters: {visible_to: "<nrn>", type: "oci_image"}}` (betas
+show up as their own artifacts).

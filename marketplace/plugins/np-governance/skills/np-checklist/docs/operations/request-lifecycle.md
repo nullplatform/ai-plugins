@@ -3,9 +3,12 @@
 What an approval request in checklist mode waits on, and what happens when its run resolves: who acts next, what starts the
 approved action, how long it can still be started, how a request is cancelled, denied or expires, and what the approval card
 carries. It is written to stand alone: every field and rule it uses is explained here. To answer a manual item, read
-`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/manual-approvals.md`.
+`docs/operations/manual-approvals.md`.
 
 Ids are opaque and never ordered. Examples use approval `1001` and action `2001`.
+
+Writes (`np_create`) go through only if this connection's token allows them. Confirm with the user first: a cancel, an
+execute and a manual review change a real request.
 
 ## Read the state
 
@@ -17,12 +20,10 @@ Ids are opaque and never ordered. Examples use approval `1001` and action `2001`
 | `accepts_reply` | every read of the request | Whether a reply would be accepted now |
 | `execution` | the run read | What approving this run does: `{ trigger, automatic_run, on_approval }` |
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/get_run.sh --approval-id 1001 \
-  | jq '{aggregate_status, final_outcome, outcome_reason, waiting_on, available_actions, execution}'
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh "/approval/1001" \
-  | jq '{status, execution_status, accepts_reply, mode, checklist: .checklist.waiting_on}'
-```
+- `np_list {entity: "approval/checklist", params: {id: 1001}}`: from the result, take `aggregate_status`, `final_outcome`,
+  `outcome_reason`, `waiting_on`, `available_actions` and `execution`.
+- `np_read {entity: "approval", id: 1001}`: from the result, take `status`, `execution_status`, `accepts_reply`, `mode` and
+  `checklist.waiting_on`.
 
 An error answers a `status`, a `title` and a `detail`: match on status and title.
 
@@ -30,9 +31,9 @@ An error answers a `status`, a `title` and a `detail`: match on status and title
 
 | `waiting_on` | Means | You do |
 |---|---|---|
-| `system` | The platform is working: a condition or external check is running, an answer's validations are running, or the run is combining results. | Nothing. Read again. If it does not move, read the external item's logs (`list_item_logs.sh`) and the run's events (`list_events.sh`), and check "Expiry". |
-| `requester` | Either the run failed and the request stays open (the resumable fail, below), or an on-demand item nobody started is waiting and nothing automatic is running. | For a failed run: fix the cause and redeploy, cancel, or ask for manual review, as the user decides. For an on-demand item: only the requester starts it; the skill has no call for it. A retry (`POST /approval/{id}/checklist/items/{itemId}/retry`) is a different move: while the run is open, it dispatches again an external item that ended `failed` or `timed_out`, for the team that owns the run's NRN, and the skill has no script for it. An on-demand item is an external item that waits for the requester to start it (`external.trigger: on_demand`). |
-| `reviewer` | A person must answer: the open items are manual ones nobody answered, or the run went to manual review. | Tell the user who is needed. Answer an item as `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/manual-approvals.md` says. For a manual review, see "Manual review". |
+| `system` | The platform is working: a condition or external check is running, an answer's validations are running, or the run is combining results. | Nothing. Read again. If it does not move, the external item's logs and the run's events say why (`needs CLI`: `docs/operations/runs-inspection.md`, "Events" and "Item logs"), and check "Expiry". |
+| `requester` | Either the run failed and the request stays open (the resumable fail, below), or an on-demand item nobody started is waiting and nothing automatic is running. | For a failed run: fix the cause and redeploy, cancel, or ask for manual review, as the user decides. For an on-demand item: only the requester starts it; the skill has no call for it. A retry of an item is a different move: while the run is open, it dispatches again an external item that ended `failed` or `timed_out`, for the team that owns the run's NRN, and this server has no tool for it. An on-demand item is an external item that waits for the requester to start it (`external.trigger: on_demand`). |
+| `reviewer` | A person must answer: the open items are manual ones nobody answered, or the run went to manual review. | Tell the user who is needed. Answer an item as `docs/operations/manual-approvals.md` says. For a manual review, see "Manual review". |
 | `null` | The request is not pending, or nothing is left to decide. | Read `status` and `execution_status`. |
 
 - When several parties could be meant, the order is `system`, then `requester`, then `reviewer`: reviewers are called once
@@ -43,12 +44,12 @@ An error answers a `status`, a `title` and a `detail`: match on status and title
 ## When a reply decides: `accepts_reply`
 
 `accepts_reply` is `true` when a reply would be accepted now. A reply is the approve or deny link of the approval card, or a
-direct `POST /approval/{id}/approve` or `/deny`. It is a fact about the request, not about who asks, and it is absent when the API
+direct approve or deny (`np_create {entity: "approval/approve", id, body}`, `np_create {entity: "approval/deny", id, body}`). It is a fact about the request, not about who asks, and it is absent when the API
 cannot tell.
 
 - **In checklist mode it is `true` only while the run waits on a manual review**: the run resolved with
   `outcome_reason: requested_manual_review`.
-- **While the run is open, it is `false`.** Reviewers answer the items instead (`PATCH` on each item), where each item's own
+- **While the run is open, it is `false`.** Reviewers answer the items instead (one answer per item), where each item's own
   rules on who may answer run. A direct approve or deny then answers `400` ("Approvals in checklist mode are resolved by their
   checklist, not by a direct approve or deny").
 - **It is `false` once the request is not pending.**
@@ -80,9 +81,8 @@ The request is open and waits for the requester. The requester has three moves:
 
 ### Ask for manual review
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/scripts/ask_for_manual.sh --approval-id 1001 --reason "Coverage gate is a known false positive"
-```
+`needs CLI: asking for manual review` — no tool does it yet: the requester asks for it in the nullplatform UI. It takes an
+optional `reason`, such as "Coverage gate is a known false positive".
 
 It hands the request to its reviewers. Ask the user first: it notifies real people, and it cannot be undone.
 
@@ -98,7 +98,7 @@ And the caller is the requester, or a user allowed to make the request.
 
 Effect: every item still open is closed as `cancelled`; the run resolves `fail` with
 `outcome_reason: requested_manual_review`; callback tokens of external items are revoked; the card goes to the reviewers. The
-`--reason` text reaches only the messages of the items it closes. The call answers `200`:
+`reason` text reaches only the messages of the items it closes. The call answers `200`:
 
 ```jsonc
 { "checklist_run_id": "crun_0000000000000001", "final_outcome": "fail", "approval_request_status": "pending", "next_step": "manual_approval_required" }
@@ -113,8 +113,11 @@ Effect: every item still open is closed as `cancelled`; the run resolves `fail` 
 ### Manual review
 
 A run in manual review is resolved: a person decides the whole request. The reviewer decides with the card's approve
-and deny links, or with `POST /approval/{id}/approve` or `/deny` under their own token and permission to decide on that request.
-The skill has no script for either.
+and deny links, or with a direct approve or deny under their own token and permission to decide on that request.
+It is the reviewer's call, not a step of this skill. The tools are `np_create {entity: "approval/approve", id: 1001, body}`
+and `np_create {entity: "approval/deny", id: 1001, body}` (`np_describe {entity: "approval/approve", include_body_schema: true}`
+gives the body and the parameters): send one only when the user is that reviewer and asks for it, since the decision is made
+under the identity behind this connection.
 
 - **Approve:** the request becomes `approved`, the execute window starts (below), and the action starts or waits as
   `execution.on_approval` says.
@@ -144,11 +147,10 @@ Whatever the trigger: approving an action item transition (`action_item:resolve`
 applies it right away, and a deployment that belongs to a deployment group never starts on its own: the group's approval starts
 it. Choosing a trigger belongs to writing the specification; across a deployment group, the strictest trigger among its checklists applies.
 
-### Start it: `POST /approval/{id}/execute`
+### Start it: `np_create {entity: "approval/execute", id, body: {}}`
 
-When `on_approval` is `wait`, `POST /approval/1001/execute` starts the action. The skill has no script for it, and np-api's
-allowlist does not include it. Starting an action changes real resources, so **ask the user first** and give them the call, or
-let them press Start in the nullplatform UI.
+When `on_approval` is `wait`, `np_create {entity: "approval/execute", id: 1001, body: {}}` starts the action. Starting an
+action changes real resources, so **ask the user first**, or let them press Start in the nullplatform UI.
 
 - It answers `200` with the request after the attempt. Read `execution_status`: `success` when the action started, `failed`
   when it did not.
@@ -170,13 +172,13 @@ An action can carry `allowed_time_to_execute`, in milliseconds. It is how long a
   its reply deadline passes (see "Expiry"): that deadline keeps running after approval.
 - **A window that is set but is not a positive number refuses the approval.**
 - **The deadline is not served.** No read carries it; compute it from the approval time and the action's
-  `allowed_time_to_execute`, or read `can_execute`.
+  `allowed_time_to_execute` (`np_read {entity: "approval/action", id: 2001}`), or read `can_execute`.
 
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh "/approval/1001/can_execute"
-```
+`needs CLI: asking whether an approved request can still be started (can_execute)` — no tool does it yet. In its place, work
+the answer out from the request's `status` and `execution_status` (`np_read {entity: "approval", id: 1001}`) and the
+deadline above.
 
-`GET /approval/{id}/can_execute` answers `{ "can_execute": true|false, "message": "..." }`:
+`can_execute` answers `{ "can_execute": true|false, "message": "..." }`:
 
 | `can_execute` | `message` | Means |
 |---|---|---|
@@ -191,9 +193,9 @@ deadline passed, even after approval and before the action started.
 **After the window closes:**
 
 - `execution_status` reads `expired`.
-- `POST /approval/{id}/execute` answers `400` ("The approval request cannot be executed"). The body gives no
+- Starting it (`np_create {entity: "approval/execute", id, body: {}}`) answers `400` ("The approval request cannot be executed"). The body gives no
   reason; `can_execute` does.
-- `POST /approval/{id}/cancel` answers `400` ("Only pending or approved approvals can be cancelled").
+- Cancelling it (`np_create {entity: "approval/cancel", id, body: {}}`) answers `400` ("Only pending or approved approvals can be cancelled").
 - **The thing waiting on the approval may still be waiting.** Closing the window does not tell a deployment or a scope to
   proceed, and neither call above releases it. Check the entity's state and tell the
   user: releasing it is outside this skill.
@@ -208,7 +210,7 @@ start should be started inside it.
 | | Cancel | Deny |
 |---|---|---|
 | What it is | The requester withdraws the request | A reviewer decides no |
-| Call | `POST /approval/{id}/cancel` | The deny link of the card, or `POST /approval/{id}/deny` |
+| Call | `np_create {entity: "approval/cancel", id, body: {}}` | The deny link of the card, or `np_create {entity: "approval/deny", id, body}` |
 | Request becomes | `cancelled` | `denied` |
 | When | While the request is `pending`, or `approved` or `auto_approved` and still inside its execute window, either not yet started or `executing` for more than 60 seconds | While a manual review waits, and only by a reviewer who is not the requester |
 | Side effects | An open run is cancelled with it; the entity's cancel callback is sent; on a deployment group, the pending approvals that belong to it are cancelled | The entity's denial callback is sent |
@@ -216,17 +218,13 @@ start should be started inside it.
 - Cancel answers `400` ("Approval request is expired") for an expired request, and `400` ("Only pending or approved approvals can
   be cancelled") outside the cases the table's "When" row lists.
 - A request the run denied on its own (`on_checklist_fail: deny`) is `auto_denied`, not `denied`.
-- np-api allows the cancel call:
-
-```bash
-${CLAUDE_PLUGIN_ROOT}/skills/np-api/scripts/fetch_np_api_url.sh --method POST --data '{}' "/approval/1001/cancel"
-```
+- The cancel call is `np_create {entity: "approval/cancel", id: 1001, body: {}}`.
 
 Cancelling ends a real request, so ask the user first.
 
 ## The approval card
 
-The approval notification (the card) goes to reviewers when a person must decide: after `ask_for_manual.sh`, and when a run
+The approval notification (the card) goes to reviewers when a person must decide: after a manual review is asked for, and when a run
 fails with `on_checklist_fail: manual`. A checklist-mode request has no card while its run is simply open: reviewers answer the
 items in the runner.
 
@@ -244,7 +242,7 @@ When a reply would decide the request, the card's context carries a `checklist` 
 - **The card carries it from the first moment.** A run that fails while the request is being created, with `on_checklist_fail:
   manual`, sends a card that already holds `checklist`.
 - **It is bounded.** `failed_items` can hold fewer entries than `failed_items_total`, and long texts end in an ellipsis. For
-  everything, read the run (`get_run.sh`).
+  everything, read the run (`np_list {entity: "approval/checklist", params: {id}}`).
 - **What counts:** items that are not groups, not overrides, not hidden from approvers and not `skipped`. A check failed when it
   ended `failed` or `timed_out`, is not informational, and no group above it passed anyway. A deployment group lists one failure
   per failed checklist first.

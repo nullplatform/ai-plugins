@@ -1,16 +1,14 @@
 # State File
 
-The state file lives at `.claude/state/agent-<slug>.md` in the user's project. It is the **single source of truth** of the wizard and survives context compaction. Claude creates it at wizard start with the `Write` tool and updates it after every batch with `Edit`.
+The state is the **single source of truth** of the wizard. Here it lives in the conversation as a markdown block: create it when the slug is confirmed, rewrite it after every batch, and show it to the user at the confirmation step and in the final output. The user may save it as `.claude/state/agent-<slug>.md` in their project (`needs CLI: local files`, this server writes nothing) and paste it back in a later session to resume.
 
 ## Naming
 
-`agent-<slug>.md` where `<slug>` is the kebab-case agent name (without the `np-governance-agent-` prefix).
+`agent-<slug>.md` where `<slug>` is the kebab-case agent name (without the `np-governance-agent-` prefix). Example: for `vuln-scanner`, `.claude/state/agent-vuln-scanner.md`.
 
-Example: for an agent named `vuln-scanner`, the state file is `.claude/state/agent-vuln-scanner.md`.
+## Initial state (use verbatim at wizard start)
 
-## Initial state (write verbatim at wizard start)
-
-When the wizard starts for a new agent, Claude uses the `Write` tool to create the state file with this exact content, substituting `<<SLUG>>` with the agent slug and `<<TIMESTAMP>>` with the current ISO8601 timestamp (`date -u +"%Y-%m-%dT%H:%M:%SZ"`):
+Substitute `<<SLUG>>` with the agent slug and `<<TIMESTAMP>>` with the current ISO8601 UTC timestamp:
 
 ```markdown
 # Agent wizard state: <<SLUG>>
@@ -18,9 +16,9 @@ When the wizard starts for a new agent, Claude uses the `Write` tool to create t
 **Created at**: <<TIMESTAMP>>
 **Current phase**: identity
 
-This file is managed by `np-governance-agent-builder`. The wizard updates it
-after each batch of `AskUserQuestion`. It is the source of truth that
-survives context compaction.
+This block is managed by `np-governance-agent-builder`. The wizard updates it
+after each batch of questions. It is the source of truth that survives
+context compaction.
 
 ## Identity
 
@@ -64,15 +62,15 @@ survives context compaction.
 
 ## Generated artifacts
 
-(populated by Claude after writing the agent files; expected target:
+(populated after generating the agent files; expected target:
 `.claude/skills/np-governance-agent-<<SLUG>>/`)
 
 ## Validation
 
-(populated by validate_generated.sh)
+(populated by the review against post-generation-checks.md)
 ```
 
-After each batch of `AskUserQuestion`, use `Edit` to replace the `<pending>` placeholders with the user's answers and advance `**Current phase**:` through these values: `identity → category → idempotency → execution → frequency → generation → validation → complete`.
+After each batch, replace the `<pending>` placeholders with the user's answers and advance `**Current phase**:` through: `identity → category → idempotency → execution → frequency → generation → validation → complete`.
 
 ## Phase progression
 
@@ -83,26 +81,23 @@ After each batch of `AskUserQuestion`, use `Edit` to replace the `<pending>` pla
 | `idempotency` | Batch 2 done, Batch 3 pending |
 | `execution` | Batch 3 done, Batch 4 pending (skip if type is detector/reconciler only) |
 | `frequency` | Batch 4 done (or skipped), Batch 5 pending |
-| `generation` | All batches done, writing agent files |
-| `validation` | Files written, running validate_generated.sh |
-| `complete` | All checks passed, agent ready to use |
+| `generation` | All batches done, producing agent files |
+| `validation` | Files produced, reviewing them against the checks |
+| `complete` | All checks passed, agent ready to save and use |
 
 ## Resume detection
 
-When the wizard starts, use `Glob(".claude/state/agent-*.md")` to find existing state files. For each match:
+There is no `.claude/state/` to scan. When the user pastes a state block:
 
-1. `Read` the file and parse `**Current phase**:` from the header
-2. If `phase == complete`, ignore (it's a previously generated agent)
-3. If `phase != complete`, ask the user via `AskUserQuestion`:
-   - "Resume from `<phase>`"
-   - "Restart from scratch"
-   - "Cancel"
+1. Parse `**Current phase**:` from the header.
+2. If `phase == complete`, it is a previously generated agent: ignore it unless the user wants to regenerate.
+3. If `phase != complete`, ask: "Resume from `<phase>`" / "Restart from scratch" / "Cancel".
 
 If the user picks Resume, read all filled-in sections and re-enter the wizard at the batch matching the current phase.
 
 ## Fully populated example (for reference)
 
-Here is what a complete state file looks like after a successful wizard for a `vuln-scanner` agent:
+A complete state block after a successful wizard for a `vuln-scanner` agent:
 
 ```markdown
 # Agent wizard state: vuln-scanner
@@ -167,10 +162,8 @@ Here is what a complete state file looks like after a successful wizard for a `v
 ## Validation
 
 - [x] SKILL.md has valid frontmatter (name + description)
-- [x] All scripts have shebang and are executable
-- [x] shellcheck passes
+- [x] All scripts have shebang
 - [x] scripts/_lib.sh exists
-- [x] Skill is under .claude/skills/
 - [x] No curl direct invocation
 - [x] user_metadata contains only scalars or arrays of scalars
 - [x] detect.sh calls reconcile_action_items.sh

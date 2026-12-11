@@ -11,8 +11,14 @@ Two capabilities, used together:
 - **`POST /traverse`** walks relations to produce the neighborhood a ranking can be
   scoped to
 
-Everything here is the request/response contract — what you send, what comes back, and
-what to do when it misbehaves.
+Everything here is the request/response contract — what the catalog API takes, what comes
+back, and what to do when it misbehaves.
+
+**What this server covers.** `np_kb_read {op: "search", query, limit?}` is the ranked search
+(hits with `ref`, `score`, snippets; read a hit with `get`), and
+`np_kb_read {op: "graph", ref, direction?, depth?}` is the traversal (depth 1–4, `consumers` or
+`dependencies`). The rest (spec-slug filters, `id` scoping of a ranking, `matches[]` shape,
+choosing relations and hops per step, node budget) is the catalog API: needs CLI: catalog API.
 
 ## Declaring a semantic field
 
@@ -46,16 +52,13 @@ what to do when it misbehaves.
 ## Prose is indexed asynchronously
 
 A write returns as soon as the instance is stored; the prose becomes searchable a few
-seconds later. `GET` by id is immediately consistent — only relevance ranking lags.
+seconds later. A read by id is immediately consistent — only relevance ranking lags.
 Same contract as facets. If you write and immediately query, expect a miss; retry.
 
 ## Asking a question — `sort=relevance`
 
-```bash
-catalog-api.sh GET '/search?query=are+records+really+deleted&sort=relevance&limit=30'
-```
-
-(`query` and `q` are aliases; prefer the explicit `query`.)
+Catalog request: `GET /search?query=are+records+really+deleted&sort=relevance&limit=30`.
+Here: `np_kb_read {op: "search", query: "are records really deleted?", limit: 30}` (limit 1–30).
 
 `query` switches from a substring filter into a ranking query — and that changes how
 you write it. **State the full information need: a natural-language question, or an
@@ -67,13 +70,13 @@ semantic signal away and degrades toward keyword matching over chunks —
 plausible-looking results, none of the ranking you came for. The search is **hybrid**
 (a lexical branch runs beside the embedding), so using the domain's own terms in the
 phrase helps rather than hurts. If a bare keyword is genuinely all you have, you wanted
-the substring mode (drop `sort=relevance`) or a `fulltext` filter instead.
+the substring mode instead (`np_kb_read list {query}`) or a `fulltext` filter.
 
 **Iterate.** One ranking call is cheap, and phrasing steers it — when the results look
 off, re-ask the same need worded differently (or from the answer's perspective:
 documents phrase things as statements) and judge the union. Two or three reformulations
-are a normal retrieval pattern, not a workaround. Results are **instances**,
-with the passages that matched attached:
+are a normal retrieval pattern, not a workaround. In the catalog API, results are
+**instances**, with the passages that matched attached:
 
 ```jsonc
 { "entity": "artifact",
@@ -88,8 +91,8 @@ with the passages that matched attached:
   ] }
 ```
 
-Read the answer straight off `matches[]` — no second fetch. Notes that affect how you
-consume it:
+Read the answer straight off the matched passages — no second fetch. Notes that affect how
+you consume it:
 
 - an instance ranks by its **best** passage, never the sum, so a long document does not
   outrank a short exact answer
@@ -103,11 +106,11 @@ consume it:
 - deep paging is refused past an offset the retrieval depth cannot fill
 
 **`POST /search`** takes the identical query object as a JSON body and returns the
-identical response. Use it when the query is too big for a URL — chiefly when scoping
-to many ids.
+identical response. It exists for queries too big for a URL — chiefly scoping
+to many ids:
 
-```bash
-catalog-api.sh POST /search '{"query":"how does soft delete work","sort":"relevance","limit":30}'
+```json
+{ "query": "how does soft delete work", "sort": "relevance", "limit": 30 }
 ```
 
 ## Walking relations — `POST /traverse`
@@ -115,12 +118,13 @@ catalog-api.sh POST /search '{"query":"how does soft delete work","sort":"releva
 The request speaks the **external vocabulary** end to end: relations by their public
 alias, specifications by slug or id, the anchor by its external instance id.
 
-```bash
-catalog-api.sh POST /traverse '{
+```json
+{
   "from":  { "id": "billing-api", "specification_slug": "application" },
   "steps": [ { "relations": [ { "relation": "artifacts", "direction": "out" } ],
                "hops": { "min": 1, "max": 2 } } ],
-  "limit": 200 }'
+  "limit": 200
+}
 ```
 
 | Field | Meaning |
@@ -153,41 +157,30 @@ Nodes you cannot read are invisible — not returned, none of their edges, never
 expanded through. Any budget hit reports `truncated: true`; a capped neighborhood
 never masquerades as a complete one.
 
+`np_kb_read graph` differs: it takes a `ref` (slug, `queue:<name>`, `lib:<name>`, `doc:<path>`),
+a `direction` and a `depth` of 1–4, and returns edges with `edge_type`, `evidence`, `via`,
+`provenance` (depth 1) or an `affected` node list plus `detail` hop by hop (deeper).
+Copy paths as returned.
+
 ## Scoping a question to a neighborhood
 
 The pattern the two endpoints exist for — "how does X work **in this app**":
 
-1. find the entry instance (`GET /search?query=<name>&limit=1`, or read it by id)
-2. `POST /traverse` from it to get the neighborhood
-3. re-ask the question restricted to that neighborhood
+1. find the entry instance (a NAME lookup, so substring mode, not `sort=relevance`:
+   ranking a bare name semantically is the single-keyword mistake above). Here:
+   `np_kb_read {op: "search", query: <name>, limit: 1}`, or `get {ref}` when you have it
+2. traverse from it to get the neighborhood. Here:
+   `np_kb_read {op: "graph", ref, direction: "dependencies", depth: 2}`
+3. re-ask the question restricted to that neighborhood. Catalog API: `POST /search` with
+   `"id": [<nodes[].id>]`. Here there is no id scope (needs CLI: catalog API): `get` the
+   nodes of interest with `include: ["doc:<name>"]` and read them.
 
 Scoped ranking is also the fast path — it searches one neighborhood instead of the
 whole tenant. Unscoped ranking is the discovery mode ("which service does X?").
 
-```bash
-# 1. the entry instance — a NAME lookup, so substring mode, not sort=relevance
-#    (ranking a bare name semantically is the single-keyword mistake above)
-catalog-api.sh GET '/search?query=billing-api&limit=1'
-
-# 2. its neighborhood
-catalog-api.sh POST /traverse '{
-  "from":  { "id": "billing-api", "specification_slug": "application" },
-  "steps": [ { "relations": [ { "relation": "artifacts" } ], "hops": { "min": 1, "max": 2 } } ],
-  "limit": 500 }'
-
-# 3. the question, restricted to it — nodes[].id are external ids, which is
-#    exactly what the `id` filter takes
-catalog-api.sh POST /search '{"query":"how does retry work here?","sort":"relevance",
-                              "limit":30,"id":["<nodes[].id from step 2>"]}'
-```
-
-**Filters on `/search` are spec-slug-prefixed** (`service.status=active`), because it searches across types and a
-bare field name would be ambiguous between specifications:
-
-```bash
-catalog-api.sh POST /search '{"query":"how does soft delete work","sort":"relevance",
-                              "limit":30,"artifact.repo_slug":"billing-api"}'
-```
+**Filters on `/search` are spec-slug-prefixed** (`service.status=active`, or
+`"artifact.repo_slug": "billing-api"` in a POST body), because it searches across types and a
+bare field name would be ambiguous between specifications.
 
 ## Common mistakes
 
@@ -196,14 +189,13 @@ catalog-api.sh POST /search '{"query":"how does soft delete work","sort":"releva
 | `sort=relevance` returns nothing for text you know exists | the field is `fulltext`, not `semantic` | declare `index: ["semantic"]` and re-write the instance |
 | Spec create 400 `above the per-field cap of 32768 characters` | `maxLength` too large on a semantic field | lower it, or split long prose across child instances |
 | Spec create 400 about attribute flags | `semantic` combined with `filter`/`sort`/`facet` on a long field | keep prose semantic-only, or bound it at ≤ 4096 |
-| A just-written document is not retrievable | indexing is asynchronous | wait a few seconds; `GET` by id is unaffected |
+| A just-written document is not retrievable | indexing is asynchronous | wait a few seconds; a read by id is unaffected |
 | `Field 'x' requires instance prefix for multi-instance search` | `/search` is cross-type, so filters name the specification that declares the field | use `specSlug.field` |
-| `POST method is only allowed for endpoints matching…` | installed `np-api` predates these paths | update/reinstall `np-api` alongside `np-catalog` |
-| Traverse 400 on `from` | `from` needs BOTH `slug` and `id` | `{"from":{"slug":"…","id":"…"}}` |
+| Traverse 400 on `from` | `from` needs BOTH the specification (slug or id) and the `id` | `{"from":{"specification_slug":"…","id":"…"}}` |
 | Results look keyword-matched, ranking adds nothing | `query` is a single word — the embedded phrase carried no intent | state the full need (a question or a content-rich phrase), keep entity names in filters or `id` scopes, not in `query` |
 | Paraphrases and other languages miss, exact words still hit | the deployment is answering **lexically** — its embedding provider is not configured, which degrades relevance instead of failing it | not fixable from the client; ask whoever operates the deployment to check its embedding configuration |
 | Top hits **deny** the property you asked for | **negation blindness** — ranking registers topic, not polarity, so *"**No** auth, schema or infra changes"* ranks high for *"auth change"*. No error, no score penalty | rank to build the candidate set, then decide from an indexed scalar (`?<flag>=true`) or a rationale field read per record — never let rank answer a yes/no |
-| Rank looks right, so the result set is reported as the answer | ranking is **recall-oriented** by contract — a candidate set for a reader to judge, not a filtered result | confirm each hit from `matches[].text` before counting it; see the `rank → confirm → hydrate` join in `method-selection.md` |
+| Rank looks right, so the result set is reported as the answer | ranking is **recall-oriented** by contract — a candidate set for a reader to judge, not a filtered result | confirm each hit from its passage before counting it; see the `rank → confirm → hydrate` join in `SKILL.md` |
 
 ## Splitting long documents
 
