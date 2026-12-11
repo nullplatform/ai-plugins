@@ -1,30 +1,20 @@
 #!/bin/bash
 #
-# ask_for_manual.sh - Route a checklist-mode approval to classic manual review
+# ask_for_manual.sh - Hand a checklist-mode approval to its human reviewers
 #
 # Usage:
 #   ask_for_manual.sh --approval-id <id> [--reason <text>]
 #
-# Wire contract:
-#   POST /approval/:id/checklist/ask-for-manual
-#   body: { "reason"? }
-#
-# When it applies (mirrors `canRequestManualReview` server-side — all three
-# must hold, each violation returns its own business error):
-#   1. The run is still evaluating, OR resolved with final_outcome=fail and
-#      not already routed (`outcome_reason != requested_manual_review`) —
-#      the "resumable fail".
-#   2. The approval request is still `pending`.
-#   3. The action's `on_checklist_fail` is not `deny` (`pending` or `manual`).
-#
-# Effect: the run's outcome_reason becomes `requested_manual_review`, the
-# request moves to the CLASSIC manual-review flow (waiting room), and the
-# reviewers are notified — this is the FIRST time anyone is pinged on a
-# resumable fail. Requester-only: the caller must be the identity that
-# created the deployment.
-#
-# Prefer fix-and-redeploy over this escalation when the failed gates are
-# actionable — see np-developer-actions deployments.md paso 10a-CHK.
+# POST /approval/{id}/checklist/ask-for-manual with {reason?}. All three must hold:
+#   1. The run is still evaluating, or it resolved with final_outcome fail and was not
+#      already routed (the resumable fail).
+#   2. The approval request is still pending.
+#   3. The action's on_checklist_fail is not `deny`. For a deployment group's composite
+#      run, the effective fail path across its entries applies.
+# Caller: the requester, or a user allowed to make the request.
+# Effect: the run resolves with outcome_reason `requested_manual_review` (the --reason
+# text only reaches the messages of the items it cancels), and the reviewers are notified (best effort).
+# Prefer fixing the cause and redeploying when the failed gates are actionable.
 
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -46,4 +36,4 @@ DATA=$(jq -n \
     --arg reason "$REASON" \
     '{} | if $reason != "" then . + {reason: $reason} else . end')
 
-call_api POST "$(approval_path "${APPROVAL_ID}/checklist/ask-for-manual")" "$DATA"
+call_api POST "$(approval_path "$(urlencode "$APPROVAL_ID")/checklist/ask-for-manual")" "$DATA"

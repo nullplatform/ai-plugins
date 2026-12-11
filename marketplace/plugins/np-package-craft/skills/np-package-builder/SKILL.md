@@ -9,7 +9,9 @@ Build a nullplatform **package** with the `np package` commands: scaffold from a
 template, develop locally, run it as a real agent, and publish it to the platform.
 
 A package = a plugin the platform runs to do work (deploy a scope, provide a
-service dependency, or handle a command). The `np` CLI stays thin — it knows git
+service dependency, or handle a command). A **UI plugin** (dashboard widgets, kind
+`ui`, template `ui-bun`) is a package too, with no worker: use `np-ui-plugin-builder`
+for it. The `np` CLI stays thin — it knows git
 (templates), the task runner (mise/bun), docker (local agent), and the platform
 API. Everything format-specific lives in the template and is invoked via tasks.
 

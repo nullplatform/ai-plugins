@@ -1,6 +1,6 @@
 {
   "name": "np-communications",
-  "version": "1.8.0",
+  "version": "1.10.0",
   "description": "Operate Communications through the public API or the CLI: inbox rules (write, validate, dry-run, test, activate), emitting invoked inbox rules from workflows or CI, announcements and banners, and troubleshooting who gets which notification",
   "author": {
     "name": "Nullplatform",

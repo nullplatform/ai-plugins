@@ -1,13 +1,15 @@
 #!/bin/bash
 #
-# list_item_logs.sh - Per-item logs for a checklist run
+# list_item_logs.sh - Logs of one item of a checklist run, oldest first
 #
 # Usage:
 #   list_item_logs.sh --approval-id <id> --item-id <item_id> [--level <lvl>] [--limit <n>]
 #
-# Logs are structured with level (debug|info|warn|error), message, and an
-# optional details JSON blob. Useful to diagnose item-specific failures
-# (especially `external` items where the executor reports back via callback).
+# GET /approval/{id}/checklist/items/{itemId}/logs. Each log has id, item_id, occurred_at,
+# level (debug|info|warn|error), message and details. Take --item-id from items[].id
+# of the run read. On a deployment group's composite run it is the composite id, and an
+# id the run does not have is an error; on any other run it answers an empty list.
+# --limit sets the page size; the response echoes the limit applied.
 
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,13 +29,14 @@ done
 
 require_arg approval-id "$APPROVAL_ID"
 require_arg item-id "$ITEM_ID"
+[ -n "$LIMIT" ] && require_int limit "$LIMIT"
 
 QS=""
 [ -n "$LEVEL" ] && QS="${QS}&level=$(urlencode "$LEVEL")"
 [ -n "$LIMIT" ] && QS="${QS}&limit=${LIMIT}"
 QS="${QS:1}"
 
-ENDPOINT="$(approval_path "${APPROVAL_ID}/checklist/items/$(urlencode "$ITEM_ID")/logs")"
+ENDPOINT="$(approval_path "$(urlencode "$APPROVAL_ID")/checklist/items/$(urlencode "$ITEM_ID")/logs")"
 [ -n "$QS" ] && ENDPOINT="${ENDPOINT}?${QS}"
 
 call_api GET "$ENDPOINT"

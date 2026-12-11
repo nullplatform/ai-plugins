@@ -87,6 +87,9 @@ Only entries without one fall back to the legacy model, where the agent clones t
 | Networking overrides | override | `nullplatform/scopes-networking` | — none: legacy | `lambda` | — none | — | n/a |
 | Parameter Store | provider | `nullplatform/parameters-provider` | — none: legacy | `parameters/providers/aws-parameter-store` | `parameters/providers/aws-parameter-store/specs/requirements` | `parameter_store` | n/a |
 | Secrets Manager | provider | `nullplatform/parameters-provider` | — none: legacy | `parameters/providers/aws-secrets-manager` | `parameters/providers/aws-secrets-manager/specs/requirements` | `secret_manager` | n/a |
+| GCP Cloud SQL PostgreSQL | service | `nullplatform/services-gcp-cloudsql-postgres` | `nullplatform/agent-plugins/services/cloud-sql-postgresql` | `cloud-sql-postgresql` | `cloud-sql-postgresql/specs/requirements/gcp` | — none: WIF (note 11) | n/a |
+| GCP Cloud Storage Bucket | service | `nullplatform/services-gcp-cloud-storage` | `nullplatform/agent-plugins/services/gcp-cloud-storage` | `gcs-bucket` | `gcs-bucket/specs/requirements/gcp` (google `~> 6.0`, note 11) | — none: WIF (note 11) | n/a |
+| GCP Secret Manager | provider | `nullplatform/parameters-provider` | — none: legacy | `parameters/providers/gcp-secret-manager` | `parameters/providers/gcp-secret-manager/specs/requirements` | — none: WIF (note 11) | n/a |
 
 **There is no `Ref` column on purpose.** For packaged entries the ref is the image tag, resolved
 when the setup is generated (see [Packaged mode](#packaged-mode-default)); for legacy entries it is
@@ -142,6 +145,14 @@ the repo or slug (verified 2026-10-15):
 | `rds_postgres_db` | `v0.6.0` | `rds-postgres-db` | `/app/pkg/rds-postgres-db/entrypoint/entrypoint` |
 | `postgres_db_k8s` | `v1.2.0` | `postgres-db` | `/app/pkg/postgres-db/entrypoint/entrypoint` |
 | `endpoint_exposer` | `v1.0.0` | `endpoint-exposer` | `/app/pkg/entrypoint/entrypoint` |
+| `gcp_cloud_sql_postgresql` | `v1.1.0` | `gcp-cloud-sql-postgresql` | `/app/pkg/cloud-sql-postgresql/entrypoint/entrypoint` |
+| `gcp_cloud_storage_bucket` | `v0.1.0` | `gcp-cloud-storage-bucket` | `/app/pkg/gcs-bucket/entrypoint/entrypoint` |
+
+The two GCP rows were read from each repo's `Dockerfile` at that tag on 2026-11-30. Their images
+live under **`agent-plugins/services/`**, not `services/`: do not derive the image path from the
+other rows. Both repos also publish a ready-made global package with a **different** slug
+(`np-gcp-cloud-sql-postgresql`, `np-gcp-cloud-storage-bucket`). That is a second way to install
+them, explained in note 11.
 
 These are a snapshot to recognise a wrong value, not defaults: re-run the script. A channel whose
 `package_slug` or `entrypoint` differs from the image routes to a worker that does not exist and
@@ -178,7 +189,7 @@ The catalog slug is the key used across all three layers:
 
 `containers`, `scheduled_tasks`, `static_files`, `aws_lambda`, `aws_s3_bucket`,
 `rds_postgres_server`, `rds_postgres_db`, `postgres_db_k8s`, `endpoint_exposer`,
-`azure_cosmos_db`
+`azure_cosmos_db`, `gcp_cloud_sql_postgresql`, `gcp_cloud_storage_bucket`, `gcp_secret_manager`
 
 From it comes the toggle variable `enable_<catalog_slug>`, which lives in **`common.tfvars`**
 because all three layers read it. **Containers has no toggle** — it is the base scope of any
@@ -205,8 +216,14 @@ So resolve the latest release at the moment of use:
 
 ```bash
 REF=$(git ls-remote --tags https://github.com/nullplatform/$REPO \
-      | awk '{print $2}' | sed 's|refs/tags/||' | grep -v '\^{}' | sort -V | tail -1)
+      | awk '{print $2}' | sed 's|refs/tags/||' | grep -v '\^{}' \
+      | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
 ```
+
+The `grep -E` keeps only final releases. Without it, `sort -V` returns a pre-release whenever one
+is newer than the last release. For example, on 2026-11-30 `services-gcp-cloud-storage` had
+`v0.1.0` as its last release and `v0.2.0-rc.2` as a newer pre-release, and `tail -1` picked the
+`-rc`.
 
 If the repo turns out to publish a worker image, it is not a legacy entry: move it to the packaged
 model and add its image to the table. Known at the time of writing: `services-s-3` is packaged
@@ -229,6 +246,9 @@ There is no inferable pattern. Verified at the tags in the packaged-mode table (
 | `services-endpoint-exposer` | `specs/requirements/aws` | specs live at the repo root, so there is no `service_path` prefix |
 | `parameters-provider` | `parameters/providers/aws-parameter-store/specs/requirements` | — |
 | `parameters-provider` | `parameters/providers/aws-secrets-manager/specs/requirements` | was misspelled `requeriments` upstream until 2026-07-27 |
+| `services-gcp-cloudsql-postgres` | `cloud-sql-postgresql/specs/requirements/gcp` | verified at `v1.1.0` |
+| `services-gcp-cloud-storage` | `gcs-bucket/specs/requirements/gcp` | verified at `v0.1.0` |
+| `parameters-provider` | `parameters/providers/gcp-secret-manager/specs/requirements` | verified at `v0.4.0`; its provider template is under `specs/install/`, not `specs/` |
 
 **Verify before generating — the paths move.** The secrets-manager row is the cautionary example: it
 was genuinely `requeriments` for months, then upstream renamed it to `requirements`
@@ -247,8 +267,11 @@ gh api "repos/<org>/<repo>/contents/<service_path>/specs?ref=<ref>" --jq '.[].na
 |---|---|---|---|
 | Scope/service requirements | `cluster_name` | `agent_role_arn`, `additional_agent_role_arns`, the role-name override (see below), `policies_name_prefix`, `iam_create_role`, `iam_resource_tags_json` | `permissions_role_arn` (also `permissions_role_name`, `permissions_role_id`) |
 | `parameters-provider` requirements | `iam_role` (object, see below) | — | `iam_role_arn` |
+| GCP service requirements (Cloud SQL `v1.1.0`, GCS `v0.1.0`) | `project_id`, `tfstate_bucket` | `agent_namespace` (`nullplatform-tools`), `agent_service_account` (`nullplatform-agent`); Cloud SQL: `create_tfstate_bucket`, `tfstate_bucket_location`, `enable_apis` (default `false`); GCS: `grant_tfstate_access` | `worker_principal` (Cloud SQL also `tfstate_bucket`) |
+| `parameters-provider` GCP Secret Manager requirements (`v0.4.0`) | `project_id` | `name_prefix` (`nullplatform`), `kubernetes_service_account` (`{ enable, namespace, name }`), `custom_role` (`{ enable, role_id }`), `role`, `enable_api` | `members`, `secret_name_prefix` |
 
-Do not assume one contract from the other.
+Do not assume one contract from the other. The GCP modules take no role ARN or selector: they grant
+GCP roles straight to the agent's Kubernetes ServiceAccount (note 11).
 
 **The role-name override is not named consistently across repos**: `scopes` (Containers / `k8s`) calls
 it `permissions_role_name`, while `scopes-lambda`, `scopes-static-files` and `services-s-3` call it
@@ -335,4 +358,114 @@ workflows to confirm it before generating `identity-access-control`.
 
 Azure entries have no requirements module because the model depends on AWS IAM roles and
 `sts:AssumeRole`. If Azure gains an equivalent (Workload Identity + role assignment), this
-table needs a second requirements column per cloud rather than a rewrite.
+table needs a second requirements column per cloud rather than a rewrite. GCP already has
+one, with no selector: see note 11.
+
+#### 11. GCP entries: Workload Identity instead of assume-role
+
+**Identity.** On GCP there is no permissions role to assume and no `identity-access-control`
+selector. Each GCP requirements module binds its roles, through Workload Identity Federation,
+straight to the principal
+`principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/subject/ns/nullplatform-tools/sa/nullplatform-agent`.
+That is the agent's Kubernetes ServiceAccount, and packaged workers run as it too. So:
+
+- The agent needs no extra role or key.
+- Bindings needs no IAM provider config.
+- Changing the agent's namespace or ServiceAccount name means passing them to every requirements
+  module.
+
+**Requirements the modules do not cover.** Generate these in `infrastructure/`, or ask the user
+for them:
+
+| Entry | Prerequisite | Why |
+|---|---|---|
+| Cloud SQL | APIs `sqladmin` and `servicenetworking` enabled by hand (the module's `enable_apis` defaults to `false`) | Same convention as the other APIs of the layer; enabling them needs a project owner |
+| Cloud SQL | **Private Service Access** on the cluster's VPC: a `google_compute_global_address` with `purpose = "VPC_PEERING"` and a `google_service_networking_connection` | Instances get only a private IP. The module does **not** create it. The range must not overlap the subnet, pods or services ranges, nor any network peered to the VPC (VPN, on-prem): ask the user for it, never pick one silently |
+| Cloud SQL | Agent env `SERVICES_GCP_REGION`, `SERVICES_GCP_NETWORK`, `SERVICES_TFSTATE_BUCKET` (and `SERVICES_GCP_PROJECT` if the `cloud-providers` config does not publish `project.id`) | The worker reads them as the fallback configuration tier |
+| Cloud SQL / GCS | **A services tfstate bucket, generated in `infrastructure/` as its own resource** (see below) | The workers keep their OpenTofu state there, and must not read the platform's state. GCS never creates it, and Cloud SQL's module creates it only when `create_tfstate_bucket` is on |
+| Cloud SQL / GCS | A worker patch so service workers load the agent's env: `envFrom` with the agent secret | `tofu-modules` injects the cluster env only into k8s-scope workers. Without the patch, the `SERVICES_*` variables never reach a service worker |
+| GCS | Scopes running with `IAM.ENABLED: true` and `IAM.MODE: gke` | The link grants the bucket to `np-<application id>-<environment>`, a ServiceAccount that only that mode creates. Without it, the link applies and the app has no access. Check that the pinned `scopes` release supports the mode before offering GCS |
+| GCS | google provider `~> 6.0` in its requirements module | A layer pinned to `~> 5.0` (as `tofu-modules` v9 is) cannot call the module. Write the same three grants inline from its `main.tf` at the pinned tag, and say so in a comment |
+| Secret Manager | API `secretmanager` enabled | The module's `enable_api` exists, but the layer convention is by hand |
+
+**The services tfstate bucket: create it once, outside the requirements modules.** Cloud SQL's
+requirements module creates the bucket by default (`create_tfstate_bucket = true`). GCS's module
+only grants access to a bucket that already exists, so a setup that relies on Cloud SQL's module
+cannot turn GCS on without also turning Cloud SQL on. That means Private Service Access, the
+`servicenetworking` API and `cloudsql.admin`, all for a service nobody asked for. So:
+
+- Generate the bucket in `infrastructure/` as a plain resource, with `count` set when **any**
+  service worker that needs state is on.
+- Pass `create_tfstate_bucket = false` to Cloud SQL's module, with a `depends_on` on the bucket.
+  That module declares no `provider` block, so `depends_on` is allowed.
+- Make the GCS grants depend on the bucket too.
+- Publish its name to the workers as `SERVICES_TFSTATE_BUCKET`, together with
+  `SERVICES_GCP_PROJECT` and `SERVICES_GCP_REGION`, whenever any of those services is on.
+  `SERVICES_GCP_NETWORK` is only for Cloud SQL.
+
+```hcl
+locals {
+  services_tfstate_enabled = local.cloud_sql_postgresql_enabled || local.gcs_bucket_enabled
+  # The project ID makes the name globally unique. Keep it outside np-gcs-*,
+  # the prefix the GCS worker gets storage.admin on.
+  services_tfstate_bucket = "${var.gcp_project_id}-np-services-tfstate"
+}
+
+resource "google_storage_bucket" "services_tfstate" {
+  count = local.services_tfstate_enabled ? 1 : 0
+
+  name                        = local.services_tfstate_bucket
+  project                     = var.gcp_project_id
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+
+  # A Cloud SQL instance's state holds its administrator password.
+  versioning {
+    enabled = true
+  }
+}
+```
+
+These are the settings Cloud SQL's module would use. The `gcp/backend` module in tofu-modules
+also creates a versioned, private bucket, plus an access-log bucket and a random suffix. Use it
+instead if access logs are wanted, and take the name from its `bucket_name` output.
+
+**Shared projects: never keep the fixed names.** Some GCP requirements modules hardcode names
+that are unique per **project**, not per cluster:
+
+- `parameters-provider` uses the role `nullplatformParametersSecretManager` and the secret
+  prefix `nullplatform`.
+- `services-gcp-cloud-storage` uses the role `nullplatformGcsBucketCreator`.
+
+In a project with another installation, two things go wrong:
+
+- **The role id collides, and the apply fails.** A deleted role keeps its id reserved for weeks,
+  so the apply fails even after the other installation removed it.
+- **The shared secret prefix lets each agent read and write the other's secrets.**
+
+**What to do:**
+
+- **Secret Manager:** derive `custom_role.role_id` and `name_prefix` from the cluster name. Have
+  bindings read the prefix from an `infrastructure/` output, because the provider config's
+  `setup.name_prefix` has to match the IAM condition exactly.
+- **GCS:** its module has no `role_id` input, so use a cluster-derived id in the inline grants.
+
+**Two ways to install the GCP services.** Both repos publish a worker image **and** a global
+package:
+
+| Mode | `nullplatform/` | `package_slug` (channel and `worker_orchestrated_packages`) |
+|---|---|---|
+| Register from the specs (packaged mode above) | `service_definition` from `refs/tags/<tag>` | `NP_PACKAGE_NAME` of the image: `gcp-cloud-sql-postgresql`, `gcp-cloud-storage-bucket` |
+| Install the published package | `nullplatform/service_package_installation` | The published slug: `np-gcp-cloud-sql-postgresql`, `np-gcp-cloud-storage-bucket` |
+
+Pick one per entry, and use that mode's slug in all three layers. A worker listed under one slug,
+with the channel under the other, never runs.
+
+**Verification status (2026-11-30).**
+
+- **Secret Manager:** the IAM, specification, provider config and channel were applied, but no
+  parameter has been written through it yet.
+- **Cloud SQL and GCS:** read from the repos at their tags only, never applied. Treat their
+  first apply as the verification.
+

@@ -5,14 +5,12 @@
 # Usage:
 #   list_specifications.sh --nrn <nrn> [--status <status>] [--name <substring>] [--limit <n>]
 #
-# Filters:
-#   --nrn      REQUIRED. NRN scope (e.g. "organization=1::account=2"). The API
-#              rejects the list call without it (400 — with a misleading
-#              "specification ID is not valid" message).
-#   --status   active | inactive | deleted (default: server default).
-#   --name     Substring match (sent as the name:contains query param; the
-#              API has no exact-name filter).
-#   --limit    Page size (default: server default, typically 50).
+# GET /approval/checklist/specification. One row per stored version; read `version` and
+# `created_at` to pick one, never the id.
+#   --nrn      Required. Without it the API answers 400 with a message about the id.
+#   --status   active | inactive | deleted. Without it, deleted versions are left out.
+#   --name     Substring of the name (name:contains); there is no exact-name filter.
+#   --limit    Page size; the response echoes the limit applied.
 
 set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,6 +29,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_arg nrn "$NRN"
+[ -n "$LIMIT" ] && require_int limit "$LIMIT"
 
 QS=""
 [ -n "$NRN" ]    && QS="${QS}&nrn=$(urlencode "$NRN")"

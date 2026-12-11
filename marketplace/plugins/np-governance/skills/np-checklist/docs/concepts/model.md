@@ -1,172 +1,89 @@
-# Data Model
+# Model
 
-The checklist domain lives in the approval-api alongside the classic policy
-model. Five tables, all scoped by NRN.
-
-## Entities
-
-### `checklist_specification`
-A versioned, NRN-scoped definition of a checklist. The `definition` JSONB
-field holds the items array and any aggregation override. The server
-computes `derived_expression` (the boolean expression derived from item
-`behavior`s, used by the aggregation engine).
-
-Named `checklist_template` until mid-2026 — the table and the API surface
-were renamed to `specification` (the FK columns run expand/contract: see
-"Transitional state" below). Rows created before the rename keep their
-`tmpl_`-prefixed ids; new rows get `spec_`. Both prefixes coexist and ids
-are opaque — never rewrite one.
+The entities of the checklist domain and how they relate, as the API returns them. Read this to know which entity a field
+belongs to, what is frozen and when, and which id to use.
 
 ```
-checklist_specification
-├── id                  VARCHAR(26) PK     (spec_<nanoid16>; pre-rename rows: tmpl_<nanoid16>)
-├── nrn                 VARCHAR(255)
-├── status              VARCHAR(16)         active | inactive | deleted
-├── name                VARCHAR(255)
-├── description         TEXT
-├── version             INTEGER
-├── definition          JSONB              { items: [...] }
-├── derived_expression  TEXT               computed by server
-├── created_by          VARCHAR(255)
-├── created_at, updated_at  TIMESTAMPTZ
-└── UNIQUE (nrn, name, version)
+approval action ──(0..1)──→ checklist specification ──(1..n)── versions
+       │
+       └── approval request ──(0..1)──→ checklist run ──(1..n)──→ events
+                                               └────────(1..n)──→ item logs
 ```
 
-### `checklist_run`
-The runtime instance — one per `approval_request` in checklist mode.
-Snapshots both the specification and the evaluation context at creation time.
+## Checklist specification
 
-```
-checklist_run
-├── id                   VARCHAR(26) PK     (crun_<nanoid21>)
-├── approval_request_id  INTEGER  UNIQUE → approval_request(id) ON DELETE CASCADE
-├── specification_id     VARCHAR(26)      → checklist_specification(id)
-├── specification_snapshot  JSONB           full specification at trigger time
-├── template_id          VARCHAR(26)        transition twin of specification_id (authoritative until Phase 4)
-├── template_snapshot    JSONB   NOT NULL   transition twin of specification_snapshot (authoritative until Phase 4)
-├── context_snapshot     JSONB              context evaluated against
-├── idempotency_key      VARCHAR(64) UNIQUE
-├── aggregate_status     VARCHAR(32)        pending_items | pending_aggregation | pending_override | resolved
-├── final_outcome        VARCHAR(32)        approve | approve_with_override | fail | cancelled | expired
-├── outcome_reason       TEXT
-├── item_states          JSONB              { item_id: { status, behavior, severity, message, details, ... } }
-├── override_metadata    JSONB
-├── started_at           TIMESTAMPTZ
-└── resolved_at          TIMESTAMPTZ
-```
+The versioned definition of a checklist: the items, and how their results add up to an outcome. Specifications used to be
+called templates; some older material still says so.
 
-### `checklist_event`
-Cronologically ordered audit trail per run. Every state transition (item
-evaluated, dispatch sent, callback received, aggregation computed,
-override applied, run resolved) lands here.
+| Field | What it holds |
+|---|---|
+| `id` | Opaque (`spec_…`; specifications created before the rename keep `tmpl_…` ids for good). One id per version |
+| `nrn`, `name`, `description` | The scope it is defined at, and its label. A name is used once per NRN |
+| `version` | Integer, bumped on each update, per name and NRN |
+| `status` | `active`, `inactive` or `deleted` |
+| `definition` | `{ items, aggregation?, execution_trigger? }`. `idempotency` and `metadata` are also accepted and nothing reads them. Item contract in `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md` |
+| `derived_expression` | The boolean expression the server derives from the items: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/aggregation.md` |
+| `created_by`, `created_at`, `updated_at` | Who and when |
+| `warnings` | Only on the response of a create or an update: what saved but reads wrong. Reads return `[]` |
 
-```
-checklist_event
-├── id                VARCHAR(26) PK         (cevt_<nanoid21>)
-├── checklist_run_id  VARCHAR(26)           → checklist_run(id) ON DELETE CASCADE
-├── sequence_number   BIGINT                 monotonic per run
-├── occurred_at       TIMESTAMPTZ
-├── event_type        VARCHAR(64)            e.g. "item.status_changed", "checklist.resolved"
-├── actor             VARCHAR(255)           user | system | external
-├── payload           JSONB
-└── UNIQUE (checklist_run_id, sequence_number)
-```
+**A version is immutable.** An update never edits a version. A `PATCH` reads `name`, `description` and `definition` from the body
+and creates a new version with the next `version` and a **new id**; the old id stays as it was. Send the name unchanged: a
+different one writes a version of that other name. Publishing a version
+changes nothing for any action until the action is pointed at the new id, and pointing it back is the rollback.
 
-### `checklist_item_log`
-Structured log lines per item — used for diagnosis, especially for
-`external` items whose executor reports back asynchronously.
+Run reads also carry `template_id` and `template_snapshot`, dry-run answers `template_snapshot`, and an approval action carries
+`checklist_template_id`: they mirror `specification_id`, `specification_snapshot` and `checklist_specification_id` for older
+clients. Read the `specification_*` keys.
 
-```
-checklist_item_log
-├── id                VARCHAR(26) PK         (clog_<nanoid21>)
-├── checklist_run_id  VARCHAR(26)           → checklist_run(id) ON DELETE CASCADE
-├── item_id           VARCHAR(128)
-├── occurred_at       TIMESTAMPTZ
-├── level             VARCHAR(16)            debug | info | warn | error
-├── message           TEXT
-└── details           JSONB
-```
+## Approval action
 
-### `revoked_token`
-Used to invalidate one-shot callback tokens issued to external item
-executors. Not strictly part of the checklist domain but introduced
-alongside it.
+The approval action says which requests a specification governs: an NRN, an entity, an action and dimensions. It links at most
+one specification **by id**, so it runs a specific version. The same action carries `on_checklist_fail`, `time_to_reply` and
+`allowed_time_to_execute`. An action links a specification or policies, never both: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/modes.md`.
 
-```
-revoked_token
-├── token_hash        VARCHAR(128) PK
-├── revoked_at        TIMESTAMPTZ
-├── expires_at        TIMESTAMPTZ
-└── checklist_run_id  VARCHAR(26)
-```
+## Approval request
 
-## Approval-side additions
+What a person or a system asked for. It records the `mode` it was evaluated under (`checklist`, `policy` or `manual`), and in
+checklist mode it holds at most one run. A deployment whose group is gated by the group's run may have none of its own (its
+`/checklist` answers `404` "Checklist run not found") or one cancelled as superseded by the group's: read the group's run. Its reads carry a `checklist` excerpt of that run: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/runs-inspection.md`.
 
-The migration also extends two existing tables:
+## Checklist run
 
-```
-approval_action
-├── checklist_template_id       VARCHAR(26)  nullable — legacy column, AUTHORITATIVE during
-│                                             the transition (the app reads it; see below)
-└── checklist_specification_id  VARCHAR(26)  nullable, references checklist_specification(id)
-                                              dual-written mirror of the legacy column
-                                              XOR with approval_action_policy associations
+The checklist as it plays out for one approval request in checklist mode. It is read with
+`GET /approval/{id}/checklist`, and it holds:
 
-approval_request
-├── mode             VARCHAR(16)         NULL (legacy) | 'policy' | 'checklist'
-└── checklist_run_id VARCHAR(26)         nullable, references checklist_run(id)
+- **The specification snapshot**: the whole specification as it stood when the run was created (`id`, `name`, `version`,
+  `definition`). Editing or replacing the live specification afterwards never changes a run in flight. Per-deployment items
+  appear in the snapshot already expanded (`${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/item-types.md`).
+- **The context snapshot**: the context the run evaluated, built once when the request was created and frozen. Conditions
+  address it directly, so `build.metadata.coverage` in a query is `build.metadata.coverage` here, with no `context.` root. On
+  `scope:write` the `scope` in it is the scope as the request would leave it (the request's changes merged over the stored
+  scope), so it does not show what the scope was before; `requested` stays as sent.
+- **The state**: `aggregate_status`, `final_outcome`, `outcome_reason`, and one state per item in `items[]`. The run read also
+  returns `items_summary`, `action_config`, `execution` and `waiting_on`: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/runs-inspection.md`.
 
-approval_action_policy
-└── deleted_at       TIMESTAMPTZ         nullable (soft-delete; defaultScope filters)
-```
+Both snapshots are immutable. Item states, the aggregate and the outcome change as the run advances.
 
-## Transitional state (until Phase 4 of the rename)
+A deployment group gated by different checklist actions has a **composite run**: its request has no action of its own and the
+run has no single specification. The run holds one entry per action: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/modes.md`.
 
-The rename runs expand/contract, so **both column families coexist** and
-the DB you query today is not the post-sunset schema described above in
-its clean form:
+## Events and item logs
 
-- `approval_action.checklist_template_id` (legacy) and
-  `checklist_specification_id` (canonical) are **dual-written** on every
-  save, but the **legacy column is authoritative**: rows mutated by
-  pre-rename code during the 0.50.0 deploy window can carry a stale
-  canonical value (the initial backfill is frozen at migration time), so
-  the app reads the legacy column **even when it is NULL** and raw SQL
-  should filter on `checklist_template_id` directly. Don't
-  `COALESCE(legacy, canonical)`: it diverges exactly on the stale case —
-  a row unlinked by pre-rename code (legacy NULL, canonical still
-  holding the dead association).
-- `checklist_run.template_id` / `template_snapshot` (legacy, `template_snapshot`
-  holds the NOT NULL constraint) coexist with `specification_id` /
-  `specification_snapshot`, same dual-write and same caveat.
-- A **compatibility view named `checklist_template`** is defined as
-  `SELECT * FROM checklist_specification`, so old SQL keeps resolving.
+Two records exist per run, and each answers a different question:
 
-Phase 4 (legacy sunset) drops the legacy columns and the view, making the
-canonical names the only ones — at that point the clean schema above is
-literal.
+- **Events** are the audit trail. Every state transition (an item evaluated, an external item dispatched, a result received,
+  an answer recorded, the aggregation computed, the run resolved) appends one event with a `sequence_number` that grows per
+  run, an `event_type`, `occurred_at`, an `actor` and a `payload`. Events are ordered and never edited.
+- **Item logs** are diagnostic lines per item, with a `level`, a `message` and `details`. One item often has many, especially an
+  external item waiting for its result.
 
-## Relationships
+How to read both: `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/operations/runs-inspection.md`.
 
-```
-ApprovalAction ──(1:1, optional)──→ ChecklistSpecification
-                                          │
-                                          │ (versioned definition)
-                                          ▼
-ApprovalRequest ──(1:1)──→ ChecklistRun ──(1:N)──→ ChecklistEvent
-                                  │
-                                  └───────(1:N)──→ ChecklistItemLog (keyed by item_id)
-```
+## Ids
 
-## Notes
+Ids are opaque. The skill never parses an id, never orders by one and never rewrites one.
 
-- The XOR (action has policies OR a specification, never both) is enforced
-  at the service layer, not at the DB level. Migration archives policies
-  with `deleted_at`.
-- `specification_snapshot` and `context_snapshot` on `checklist_run` are
-  **immutable** — they hold the exact state used by the evaluator at
-  trigger time. Edits to the live specification do not retroactively alter
-  in-flight runs.
-- Item-level events live in two places intentionally:
-  - `checklist_event` for the audit trail (one row per transition).
-  - `checklist_item_log` for diagnostic logs (multiple rows per item).
+- "Latest" and "newest" come from `created_at` (approval requests, specifications). A specification's versions are also
+  numbered by `version`.
+- Use ids exactly as the API returned them.
+- Item ids are the ones you wrote in the definition, and a composite run adds a prefix: see `${CLAUDE_PLUGIN_ROOT}/skills/np-checklist/docs/concepts/modes.md`.

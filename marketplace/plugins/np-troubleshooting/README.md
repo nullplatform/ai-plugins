@@ -22,7 +22,11 @@ description: Query nullplatform Customer Lake. Use for cross-entity relationship
 
 ### np-checklist
 
-description: Operate on Nullplatform Approval Checklists — create and manage checklist specifications (formerly "checklist templates"), associate them with approval actions, inspect checklist runs (state, items, events, logs), apply manual approvals and overrides, and migrate existing policy-based actions to checklist mode. Use when the user asks to "create a checklist specification", "create a checklist template", "associate a checklist with an action", "view checklist run state", "approve a manual checklist item", "migrate from policies to checklist", or anything about checklist-mode approvals on the approval-api.
+description: Author, link, test and read Nullplatform approval checklists, and answer their manual items. Use when the user asks to create, validate, update or delete a checklist specification (formerly "checklist template"), link one to an approval action, dry-run it, read a checklist run (items, events, logs), approve, reject or withdraw a manual item or apply an override, ask for manual review, or find out why an approval request waits, failed or did not start its action.
+
+### np-rules
+
+description: Shared rule and reference files consumed by other nullplatform skills via `@${CLAUDE_PLUGIN_ROOT}/skills/np-rules/{rules,references}/*.md`. This skill is a dependency container, not a user-facing skill — other skills auto-load its files through `@` file inclusion. Do not invoke directly from user intent.
 
 ## Installation
 
@@ -73,7 +77,9 @@ This plugin requires the following permissions:
   "Skill(np-investigation-diagnostic)",
   "Skill(np-investigation-diagnostic:*)",
   "Skill(np-lake)",
-  "Skill(np-lake:*)"
+  "Skill(np-lake:*)",
+  "Skill(np-rules)",
+  "Skill(np-rules:*)"
 ]
 ```
 
