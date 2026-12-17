@@ -153,7 +153,7 @@ Flow in `skills/np-developer-actions`.
 - For actions of a specific deployment: filter by `parameters.deployment_id`
 - Deployment action types: start-blue-green, switch-traffic, finalize-blue-green
 - Service provisioning action types: create, update, delete, custom
-- Creating a service requires **two requests**: first `np_create {entity: "service", body}`, then `np_create {entity: "service/action", …}` with the CREATE action spec. Without the second request, the service stays in `pending` indefinitely
+- Creating a service requires **two requests** when its specification has a `create` action with `managed: false`: first `np_create {entity: "service", body}`, then `np_create {entity: "service/action", …}` with the CREATE action spec. Without the second request, the service stays in `pending` indefinitely. With a managed `create` action, or with none, it is one request (flow in `skills/np-developer-actions`, `docs/services.md` → "Who triggers the create")
 
 ---
 
@@ -528,7 +528,9 @@ This allows matching: given a service with `specification_id = X`, search for th
 
 ### Known link specifications
 
-| Name | ID | Service Spec ID | use_default_actions | status in create |
+The last column is what these stock link specifications need as shipped. An organization can add or remove action specifications on any of them, so read `link_specification/action_specification` before deciding.
+
+| Name | ID | Service Spec ID | use_default_actions | status in create (typical) |
 | --- | --- | --- | --- | --- |
 | Link SQS Queue | `00000027-0000-4000-8000-000000000000` | `00000011-...` (SQS Queue) | false | `"active"` |
 | Link PostgreSQL | `00000012-0000-4000-8000-000000000000` | `00000016-...` | false | `"active"` |
@@ -547,9 +549,12 @@ This allows matching: given a service with `specification_id = X`, search for th
 
 ### Notes
 - IDs may vary between organizations. Always query this endpoint to get the correct ID.
-- **`use_default_actions: true`**: when creating the link specification, action specifications are generated (CREATE, UPDATE, DELETE), listed with `link_specification/action_specification`. The client creates the action with `np_create {entity: "link/action", …}`, an agent processes it and provisions resources (e.g., create DB user, generate password), transitioning the link to `active`.
-- **`use_default_actions: false`**: no action specifications exist. No agent processes the link. Must be created with `"status": "active"` to be active immediately. Without this field, the link stays in `pending` forever.
-- The `use_default_actions` field is **critical** for determining how to create a link (`np_create {entity: "link", body}`; flow in `skills/np-developer-actions`).
+- **`use_default_actions: true`**: when creating the link specification, action specifications are generated (CREATE, UPDATE, DELETE), listed with `link_specification/action_specification`.
+- **`use_default_actions: false`**: none are generated. The link specification has only the action specifications someone wrote for it, which can be none.
+- **How to create a link is decided by the `create` action that actually exists**, not by this flag (`np_create {entity: "link", body}`; flow in `skills/np-developer-actions`, `docs/service-links.md` → "Status and link activation"):
+  - a `create` action with `managed: false`: the client creates it with `np_create {entity: "link/action", …}`, an agent processes it and provisions resources (e.g., create DB user, generate password), transitioning the link to `active`
+  - a `create` action with `managed: true`: the platform creates it when the link is created
+  - no `create` action: the link must be created with `"status": "active"`. Without it, the link stays in `pending` forever
 
 ---
 
@@ -585,7 +590,7 @@ Lists action specifications of a link specification. Only exist for link specifi
 `np_list {entity: "link_specification/action_specification", params: {linkSpecificationId: "00000025-0000-4000-8000-000000000000"}}`
 
 ### Notes
-- Only link specifications with `use_default_actions: true` have action specifications
+- A link specification has the action specifications that were generated for it (`use_default_actions: true`) or written for it by hand: the list can be empty or not under either value of the flag
 - The `create` type is needed for the second request when creating a link (`np_create {entity: "link/action", …}`)
 - Structure identical to `service_specification/action_specification`
 
