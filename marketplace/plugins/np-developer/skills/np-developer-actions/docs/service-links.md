@@ -73,7 +73,7 @@ For each service in available services:
     → Category: "Already linked" - informational only
 ```
 
-**NOTE**: the owned vs available classification is informational for the user. What decides the `status` to send in the create is the link specification's `use_default_actions` field (see "Status and link activation").
+**NOTE**: the owned vs available classification is informational for the user. What decides the `status` to send in the create is whether the link specification has a `create` action (see "Status and link activation").
 
 Show the user the prioritized list with:
 
@@ -100,17 +100,18 @@ Two parallel reads:
 
 From the service take:
 
+- `status`: it must be `active`. A link on a service in any other status is refused ("must be active to be linked"): finish the service first (see `services.md` → "A service stuck in `pending`")
 - `dimensions`: the service's dimensions (the link should match one of them)
 - `attributes`: service attributes (host, port, etc.)
 - `specification_id`: to match the right link specification
 
 From the link specifications, choose the one for the service type (match the service's `specification_id` with the link_specification's `specification_id`).
 
-**If the link specification has `use_default_actions: true`**, also get the action specifications:
+**Always** get the link specification's action specifications. Do not infer them from `use_default_actions`:
 
 `np_list {entity: "link_specification/action_specification", params: {linkSpecificationId: "<link_spec_id>"}}`
 
-From the action specifications keep the `type: "create"` one. Its `parameters.schema` defines the **input parameters** of the provisioning action (equals the UI form, e.g. read/write/admin permissions for database-user).
+Look for the `type: "create"` one and note its `managed` flag: whether it exists, and who triggers it, decides the flow (see "Status and link activation"). When it exists, its `parameters.schema` defines the **input parameters** of the provisioning action (equals the UI form, e.g. read/write/admin permissions for database-user).
 
 For a general guide on reading an action spec `parameters.schema` (required, default, enum, oneOf, etc.), see `services.md` → "How to read an action spec `parameters.schema`". The same rule applies here: **copy the keys verbatim from the schema, without normalizing spelling**: schemas can have intentional or inherited typos (e.g. a badly formed plural) that must be respected when building the body, or the backend silently ignores the field and applies defaults.
 
@@ -126,25 +127,29 @@ Ask the user:
 
 1. **Link name**: suggest `lnk <service-slug>` as convention
 2. **Dimensions**: propose the service's dimensions as default. The user can adjust them.
-3. **Action parameters** (only if `use_default_actions: true`): present the fields of the CREATE action spec's `parameters.schema` with their defaults (e.g. read/write/admin permissions for database-user)
+3. **Action parameters** (only if the link specification has a `create` action): present the fields of the CREATE action spec's `parameters.schema` with their defaults (e.g. read/write/admin permissions for database-user)
 
 #### Step 8: Confirm with the user
 
 Show the full bodies to send:
 
-**Link specs with `use_default_actions: false`** (one request):
+**Link specification with no `create` action** (one request):
 - **WHAT**: `np_create {entity: "link"}` with body (includes `"status": "active"`)
 - **WHY**: "To link service X to application Y, exporting its parameters as environment variables"
 
-**Link specs with `use_default_actions: true`** (two requests):
+**Link specification with a `create` action you trigger (`managed: false`)** (two requests):
 - **WHAT**: `np_create {entity: "link"}` + `np_create {entity: "link/action"}`
 - **WHY**: "To link service X to application Y and provision resources (e.g. DB user)"
+
+**Link specification with a managed `create` action (`managed: true`)** (one request):
+- **WHAT**: `np_create {entity: "link"}` with body (includes `attributes`, no `status`)
+- **WHY**: "To link service X to application Y; the platform runs the provisioning"
 
 Ask for explicit confirmation.
 
 #### Step 9: Execute
 
-**Link spec with `use_default_actions: false` (one request):**
+**Link specification with no `create` action (one request):**
 
 `np_create {entity: "link", body: {...}}`:
 
@@ -159,7 +164,13 @@ Ask for explicit confirmation.
 }
 ```
 
-**Link spec with `use_default_actions: true` (two sequential requests):**
+If the link specification's `attributes.schema` has `required` fields, add `attributes` with their values: they are enforced on this request.
+
+**Link specification with a managed `create` action (`managed: true`) (one request):**
+
+`np_create {entity: "link", body: {...}}` with the same body, without `status`, plus `attributes`: the values the `create` action's `parameters.schema` asks for. The platform creates the action itself and answers with the link in `creating`. Do not create the action.
+
+**Link specification with a `create` action you trigger (`managed: false`) (two sequential requests):**
 
 Request 1, create the link (no status: it stays `pending`): `np_create {entity: "link", body: {...}}`
 
@@ -198,6 +209,13 @@ If the status is not `active`, review the link's actions to diagnose: `np_list {
 
 If an action has status `failed`, get its messages: `np_list {entity: "link/action", params: {linkId: "<link_id>"}, filters: {id: "<action_id>", include_messages: true}}`
 
+#### A link stuck in `pending`
+
+A link that is `pending` with no actions is missing the step that would have moved it. Read its link specification's action specifications (step 5) and finish the flow:
+
+- **The link specification has a `create` action with `managed: false`**: create it now, as in request 2 above. A `create` action is accepted while the link is `pending`.
+- **The link specification has no `create` action**: `np_patch {entity: "link", id: "<link_id>", body: {"status": "active"}}`. Nothing else will move it.
+
 ### Required fields (create link)
 
 - `name` (string): link name (convention: `lnk <service-slug>`)
@@ -215,72 +233,70 @@ The API needs a `specification_id` that is a **link specification**, NOT the ser
 
 Match the link specification with the service type (compare the service's `specification_id` with the link_specification's `specification_id`).
 
-**CRITICAL**: besides the id, check `use_default_actions` to decide whether to send `"status": "active"` (see "Status and link activation").
+**CRITICAL**: besides the id, read the link specification's action specifications to decide whether to send `"status": "active"` (see "Status and link activation").
 
-| Service type | Link Specification | `use_default_actions` | `status` in create |
-|--------------|-------------------|-----------------------|--------------------|
-| SQS Queue | Link SQS Queue | false | `"active"` |
-| PostgreSQL (with provisioning) | database-user | **true** | don't send |
-| PostgreSQL (without provisioning) | Link PostgreSQL | false | `"active"` |
-| Redis | Link Redis | false | `"active"` |
-| DynamoDB | Link DynamoDB | false | `"active"` |
-| Pubsub Queue | Link Pubsub Queue | false | `"active"` |
-| MySQL | MySQL | false | `"active"` |
+What the stock link specifications usually look like. An organization can change any of them, so this table is a hint and never the decision:
 
-**IMPORTANT**: ids can vary between organizations. Always read `link_specification` to get the right id and check `use_default_actions`.
+| Service type | Link Specification | `create` action | `status` in create |
+|--------------|-------------------|-----------------|--------------------|
+| SQS Queue | Link SQS Queue | none | `"active"` |
+| PostgreSQL (with provisioning) | database-user | **yes** | don't send |
+| PostgreSQL (without provisioning) | Link PostgreSQL | none | `"active"` |
+| Redis | Link Redis | none | `"active"` |
+| DynamoDB | Link DynamoDB | none | `"active"` |
+| Pubsub Queue | Link Pubsub Queue | none | `"active"` |
+| MySQL | MySQL | none | `"active"` |
+
+**IMPORTANT**: ids can vary between organizations. Always read `link_specification` to get the right id, and its action specifications to know whether a `create` action exists.
 
 ### Status and link activation
 
-**CRITICAL**: the `status` field in the create body decides whether the link activates immediately or stays pending provisioning by an external agent. The rule depends on the chosen **link specification**'s `use_default_actions`.
+**CRITICAL**: the `status` field in the create body decides whether the link activates immediately or waits for a provisioning action. The rule depends on one thing: whether the chosen **link specification** has a `create` action, and who triggers it. It is the same reading as for a service (`services.md` → "Who triggers the create").
 
 #### Activation rule
 
-| `use_default_actions` | `status` to send | Why |
-|-----------------------|------------------|-----|
-| `false` (SQS, Redis, DynamoDB, Pubsub, etc.) | `"active"` | No agent processes actions. Without `status: "active"` the link stays `pending` **forever**. |
-| `true` (database-user for Postgres, etc.) | **DON'T send** (default `pending`) | A second request, the link action create, is needed for the provisioning action. An external agent runs the action, provisions resources (DB user, password), and moves the link to `active`. |
+| The link specification has… | `status` to send | What happens |
+|-----------------------------|------------------|--------------|
+| no `create` action (typically SQS, Redis, DynamoDB, Pubsub) | `"active"` | There is nothing to run. Without `status: "active"` the link stays `pending` **forever**. |
+| a `create` action with `managed: false` (typically database-user for Postgres) | **DON'T send** (default `pending`) | A second request, the link action create, is needed. An external agent runs the action, provisions resources (DB user, password), and moves the link to `active`. |
+| a `create` action with `managed: true` | **DON'T send** | One request, carrying `attributes`. The platform creates the action itself and the link answers `creating`. |
 
-#### Why it works like this
+#### Why `use_default_actions` is not the rule
 
-- `use_default_actions: true` → the link specification has action specifications (CREATE, UPDATE, DELETE). The client creates the action with the link action create, an agent detects it and runs the provisioning.
-- `use_default_actions: false` → no action specifications exist. No agent. The only path to `active` is sending it in the create.
+`use_default_actions` says whether the platform generated the link specification's action specs. It does not say whether a `create` action exists today:
+
+- A link specification with `use_default_actions: false` can have hand-written `create`, `update` and `delete` actions. It needs the two requests; sending `"status": "active"` would activate the link with nothing provisioned.
+- A link specification with `use_default_actions: true` can have no action specs at all. It needs `"status": "active"`; without it the link stays `pending` forever.
+
+Always list the link specification's action specifications (step 5) and decide from what is there.
 
 #### What happens internally with `status: "active"`
 
-When the service-api receives `status: "active"` in the create body:
-1. It sets `selectors.imported = true` automatically (no need to send it)
-2. It injects the parameters as environment variables in the scopes immediately
-3. It **skips provisioning completely**: a CREATE action cannot be created afterwards
+When the create body carries `status: "active"`:
+1. `selectors.imported` is set to `true` automatically (no need to send it)
+2. The parameters are injected as environment variables in the scopes immediately
+3. Provisioning is **skipped completely**: a CREATE action cannot be created afterwards, because it only runs on a `pending` link
 
-**DANGER**: if `status: "active"` is sent on a link with `use_default_actions: true` (e.g. PostgreSQL), the link is active but **without credentials provisioned** (no username, no password). The link would be incomplete.
-
-#### How to determine `use_default_actions`
-
-In step 5, when getting the link specification, check `use_default_actions`:
-
-```
-link_specification.use_default_actions === true  → DON'T send status
-link_specification.use_default_actions === false → send "status": "active"
-```
+**DANGER**: if `status: "active"` is sent on a link whose specification has a `create` action (e.g. database-user for PostgreSQL), the link is active but **without credentials provisioned** (no username, no password). The link would be incomplete.
 
 #### About `selectors.imported`
 
 There is no need to send `selectors.imported` manually:
-- With `"status": "active"` → the service-api sets it to `true` automatically
+- With `"status": "active"` → it is set to `true` automatically
 - Without status (default `pending`) → it stays `false`, the agent handles it
 
-#### Empirical evidence (validated in tests)
+#### What each combination produces
 
-| Type | `status` sent | Result | Provisioning |
+| The link specification has… | `status` sent | Result | Provisioning |
 |------|---------------|--------|--------------|
-| SQS (`useDefault: false`) | none | `pending` forever | No agent |
-| SQS (`useDefault: false`) | `"active"` | `active` immediately | Not needed |
-| PostgreSQL (`useDefault: true`) | none | `pending` → agent → `active` with username/password | Agent provisions |
-| PostgreSQL (`useDefault: true`) | `"active"` | `active` but **without username/password** | Skipped |
+| no `create` action (e.g. SQS) | none | `pending` forever | Nothing to run |
+| no `create` action (e.g. SQS) | `"active"` | `active` immediately | Not needed |
+| a `create` action (e.g. database-user) | none, then the link action create | `pending` → agent → `active` with username/password | Agent provisions |
+| a `create` action (e.g. database-user) | `"active"` | `active` but **without username/password** | Skipped |
 
 ### Typical body
 
-**Link spec with `use_default_actions: false` (SQS, Redis, DynamoDB, etc.):**
+**Link specification with no `create` action (typically SQS, Redis, DynamoDB):**
 
 ```json
 {
@@ -293,7 +309,7 @@ There is no need to send `selectors.imported` manually:
 }
 ```
 
-**Link spec with `use_default_actions: true` (database-user for Postgres, etc.): TWO requests:**
+**Link specification with a `create` action you trigger (typically database-user for Postgres): TWO requests:**
 
 Request 1 (link create):
 ```json
@@ -317,7 +333,7 @@ Request 2 (link action create):
 
 Note: do NOT send `status` in request 1. Request 2 creates the action the agent will process.
 
-### Real example (SQS, `use_default_actions: false`)
+### Real example (SQS, no `create` action)
 
 ```json
 {
@@ -330,7 +346,7 @@ Note: do NOT send `status` in request 1. Request 2 creates the action the agent 
 }
 ```
 
-### Real example (Postgres DB, `use_default_actions: true`)
+### Real example (Postgres DB, a `create` action you trigger)
 
 Request 1, `np_create {entity: "link"}`:
 ```json
@@ -369,7 +385,7 @@ Request 2, `np_create {entity: "link/action", params: {linkId: "<link_id from re
 - `slug`: generated URL-friendly identifier
 - `service_id`: UUID of the linked service
 - `entity_nrn`: application NRN
-- `status`: `pending` → `creating` → `active`
+- `status`: `active` at once when the create sent it; otherwise `pending` → `creating` → `active` as the `create` action runs
 - `dimensions`: link dimensions
 - `attributes`: exported parameters (credentials, URLs, etc., generated by the create action)
 
@@ -435,8 +451,10 @@ Examples:
 
 ### Notes
 
-- Link specs with `use_default_actions: false`: the link needs `"status": "active"` in the create (one request), it is active immediately
-- Link specs with `use_default_actions: true`: TWO requests are needed (link create + link action create). The link is created `pending`, the second request creates the action, an agent processes it, provisions resources, and moves it to `active`
+- Link specifications with no `create` action: the link needs `"status": "active"` in the create (one request), it is active immediately
+- Link specifications with a `create` action you trigger (`managed: false`): TWO requests are needed (link create + link action create). The link is created `pending`, the second request creates the action, an agent processes it, provisions resources, and moves it to `active`
+- Link specifications with a managed `create` action (`managed: true`): ONE request with `attributes`; the platform creates the action
+- The parent service must be `active` before a link can be created on it
 - The link's dimensions decide which scopes the parameters (environment variables) are exported to
 - A service can have several links to different applications
 - The link name convention is `lnk <service-slug>` but the user can choose another
@@ -448,11 +466,17 @@ Examples:
 
 ## @action Delete a link
 
-Deletes an existing link. There are two methods depending on the link type.
+Deletes an existing link. The method depends on the `delete` action of its link specification, read the same way as the `create` one: `np_list {entity: "link_specification/action_specification", params: {linkSpecificationId: "<link_spec_id>"}}` and look for `type: "delete"`.
 
-### Method 1: direct DELETE (links without default actions)
+| The link specification has… | How to delete |
+| --- | --- |
+| no `delete` action | Method 1: direct delete |
+| a `delete` action with `managed: false` | Method 2: create that action. A direct delete is refused with a 400 that says to use the `delete` action |
+| a `delete` action with `managed: true` | `np_delete {entity: "link", id: "<link_id>"}`. The platform creates the action and answers with the link in `deleting` |
 
-For links whose link specification has `use_default_actions: false` (e.g. SQS, Redis):
+### Method 1: direct DELETE (no `delete` action)
+
+For links whose link specification has no `delete` action (typically SQS, Redis):
 
 1. Check the link: `np_read {entity: "link", id: "<link_id>"}`
 2. Confirm with the user
@@ -461,9 +485,9 @@ For links whose link specification has `use_default_actions: false` (e.g. SQS, R
 
 Deletion is immediate (HTTP 200/204, no body).
 
-### Method 2: action-based (links with default actions): RECOMMENDED
+### Method 2: action-based (a `delete` action you trigger): RECOMMENDED
 
-For links whose link specification has `use_default_actions: true` (e.g. database-user for Postgres):
+For links whose link specification has a `delete` action with `managed: false` (typically database-user for Postgres):
 
 > **IMPORTANT**: this is the method the nullplatform UI uses and it is the recommended one because it runs the full deprovisioning (deletes the DB user, revokes permissions, etc.). A forced DELETE is a shortcut that skips deprovisioning.
 
@@ -496,14 +520,16 @@ The link goes `active` → `deleting` → (deleted).
 
 ### Alternative method: force DELETE (not recommended)
 
-For links with `use_default_actions: true`, a direct DELETE can be forced with the query param `force=true`: `np_delete {entity: "link", id, filters: {force: true}}`.
+For links whose link specification has a `delete` action, a direct DELETE can be forced with the query param `force=true`: `np_delete {entity: "link", id, filters: {force: true}}`.
 
 **WARNING**: it deletes the link record but does **NOT run deprovisioning**. Resources (DB user, permissions) are left orphaned. Last resort only.
 
+The one case where it is the right tool: a link still `pending` whose `create` action never ran. Nothing was provisioned, and the `delete` action cannot run on it (see Notes).
+
 ### Notes
 
-- Links can be deleted in any status (active, pending, failed)
+- A `delete` action runs on a link that is `active`, `failed`, `cancelled` or `archived`. A `pending` link cannot run it: finish its create (see "A link stuck in `pending`") or force the delete
 - Deleting a link removes the exported parameters from the affected scopes
 - It needs a re-deploy for the changes to reflect at runtime
 - **A service cannot be deleted while it has active links or links being deleted**
-- Deleting links with default actions is asynchronous: verify all links finished deleting before trying to delete the service
+- Deleting links through a `delete` action is asynchronous: verify all links finished deleting before trying to delete the service

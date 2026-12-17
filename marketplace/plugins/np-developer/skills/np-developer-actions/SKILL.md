@@ -118,6 +118,7 @@ For "create scope in application 123", "deploy to scope 456", "create parameter 
 | Assume ids or values | They may be wrong | Query with `np_lake_query` or `np_list` / `np_read` |
 | Execute without confirming | The user approves every write | Always confirm |
 | Skip post-execution verification | The operation can fail silently | Always verify status |
+| Create a service or link without reading its specification's action specifications | It can stay `pending` forever (the `create` action never created, or no `create` action and no `"status": "active"`), or go `active` with nothing provisioned | Read the `create` action first: `docs/services.md` → "Who triggers the create" |
 | Search by name with `np_list` | The API has no search: fetch-all + filter | Lake with ILIKE |
 | N+1 API calls for cross-entity data | Slow and fragile | Lake with JOINs |
 

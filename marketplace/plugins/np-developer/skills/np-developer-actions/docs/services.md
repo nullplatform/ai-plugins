@@ -84,7 +84,9 @@ Three parallel reads:
 - Action specifications (to get the CREATE action's schema → the form fields): `np_list {entity: "service_specification/action_specification", params: {serviceSpecificationId: "<spec_id>"}}`
 - Available dimensions: `np_list {entity: "dimension", filters: {nrn: "organization=<org_id>:account=<acc_id>"}}`
 
-**From the action specifications**, keep the `type: "create"` one. Its `parameters.schema` defines the **input parameters** for creating the service. These are the fields the user must fill (equals the UI form).
+**From the action specifications**, look for the one with `type: "create"` and note its `managed` flag. Whether it exists, and who triggers it, decides the whole flow: see "Who triggers the create" below. Do not assume it exists.
+
+When it exists, its `parameters.schema` defines the **input parameters** for creating the service. These are the fields the user must fill (equals the UI form). When the specification has no `create` action, the fields come from the service specification's `attributes.schema` instead.
 
 Example for SQS Queue, the `Create SQS Queue` action spec has:
 
@@ -125,9 +127,30 @@ This pattern applies to service CREATE action specs and to link CREATE action sp
 The action spec's `results.schema` defines what the agent returns after provisioning (e.g. `queue_arn`, `dead_letter_arn`). These map to the service's `attributes` through the `target` field.
 
 **From the service specification**, take:
-- `attributes.schema`: schema of the service attributes (output, not input)
+- `attributes.schema`: schema of the service attributes. With a `create` action they are its output; with none they are the input you send
 - `dimensions`: the service's dimension restrictions
-- `use_default_actions`: whether it has auto-generated action specs
+- `use_managed_actions`: whether the platform triggers this specification's managed actions itself
+- `use_default_actions`: whether its action specs were auto-generated. It does **not** tell you whether a `create` action exists: a specification can have hand-written actions with `use_default_actions: false`, or none at all. Read the action specifications
+
+#### Who triggers the create
+
+One read decides the flow: the `create` action in the specification's action specifications (step 4).
+
+| The specification has… | Who triggers the action | What you send | Status right after |
+| --- | --- | --- | --- |
+| a `create` action with `managed: false` | you | **two requests**: the service with no `status` and no `attributes`, then the action with its `parameters` | `pending`, until the action is created |
+| a `create` action with `managed: true` | the platform | **one request**: the service with its `attributes`. Do not create the action | `creating` |
+| no `create` action | nobody: there is nothing to run | **one request**: the service with its `attributes` and `"status": "active"` | `active` |
+
+The platform triggers an action only when both hold: the specification has `use_managed_actions: true` and the action has `managed: true`. Any other `create` action is yours to trigger.
+
+Three ways this goes wrong, each leaving a service that looks created and is not usable:
+
+- **Two requests, only the first sent**: the service stays `pending` indefinitely. Nothing retries the missing action.
+- **No `create` action and no `"status": "active"`**: the service is created `pending` and nothing will ever move it, because there is no action to run. See "A service stuck in `pending`" below.
+- **`"status": "active"` on a specification that has a `create` action**: the service is recorded as imported (`selectors.imported: true`), nothing is provisioned, and the `create` action can no longer run (it only runs on a `pending` service). Send it only when the user is registering a resource that already exists.
+
+The same reading applies to links, with the link specification's own action specifications (see `service-links.md`).
 
 #### Step 5: Ask name, dimensions and configuration
 
@@ -135,19 +158,22 @@ Ask the user:
 
 1. **Service name**: ask for a descriptive name
 2. **Dimensions**: propose dimensions based on the available ones (e.g. environment=production)
-3. **Configuration parameters**: present the fields of the CREATE action spec's `parameters.schema` with their defaults
+3. **Configuration parameters**: present the fields of the CREATE action spec's `parameters.schema` with their defaults. With no `create` action, present the fields of the service specification's `attributes.schema`
 
 #### Step 6: Confirm with the user
 
-Show the full bodies to send (TWO requests):
-- **WHAT**: `np_create {entity: "service"}` + `np_create {entity: "service/action"}`
+Show the full bodies to send, according to "Who triggers the create":
+- **WHAT**, with a `create` action you trigger: `np_create {entity: "service"}` + `np_create {entity: "service/action"}` (TWO requests)
+- **WHAT**, with a managed `create` action or with none: `np_create {entity: "service"}` (ONE request; with none, it includes `"status": "active"`)
 - **WHY**: "To create a service of type X in application Y with dimensions Z"
 
 Ask for explicit confirmation.
 
-#### Step 7: Execute (two sequential requests)
+#### Step 7: Execute
 
-Creating a service needs **two sequential requests**:
+Follow the row of "Who triggers the create" that matches the specification.
+
+##### A `create` action you trigger (`managed: false`): two sequential requests
 
 **Request 1: create the service**: `np_create {entity: "service", body: {...}}`
 
@@ -170,7 +196,7 @@ Body fields:
 - `dimensions` (object): service dimensions. `{}` = "Any" (no restriction). E.g. `{"environment": "production"}`
 - `selectors.imported` (boolean): `false` = service owned by the app
 
-**NOTE**: the frontend also sends `"entity": "service"` but it is not needed. Don't send `status`: the backend sets it to `pending` automatically.
+**NOTE**: the frontend also sends `"entity": "service"` but it is not needed. On this path don't send `status` (the backend sets it to `pending`) and don't send `attributes` (they arrive with the action).
 
 **Request 2: create the provisioning action**
 
@@ -214,15 +240,49 @@ Request 2, `np_create {entity: "service/action", params: {serviceId: "<service_i
 
 **IMPORTANT**: without request 2, the service stays `pending` indefinitely. The external agent watches actions in `pending`/`in_progress` and processes them.
 
+##### A managed `create` action (`managed: true`): one request
+
+`np_create {entity: "service", body: {...}}` with the same body as request 1 above, plus `attributes`: the values the `create` action's `parameters.schema` asks for. The platform creates the action itself and answers with the service in `creating`. Do not send `status` and do not create the action: a second `create` action is refused while the first is in flight.
+
+##### No `create` action: one request
+
+`np_create {entity: "service", body: {...}}`:
+
+```json
+{
+  "name": "<service_name>",
+  "specification_id": "<service_specification_id>",
+  "entity_nrn": "organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>",
+  "linkable_to": ["organization=<org_id>:account=<acc_id>:namespace=<ns_id>:application=<app_id>"],
+  "dimensions": {},
+  "attributes": { <fields of the service specification's attributes.schema> },
+  "status": "active"
+}
+```
+
+- `attributes` (object): the values of the service specification's `attributes.schema`. Its `required` fields are enforced on this request
+- `status` (string): `"active"`. There is no action to move the service out of `pending`, so the create itself must say it
+
+The answer comes back `active`. There is no second request.
+
 #### Step 8: Verify after creation
 
 `np_read {entity: "service", id: "<service_id>"}`
 
-The service goes through these states: `pending` → `creating` → `active`
+With a `create` action the service goes `pending` → `creating` → `active` (it starts at `creating` when the action is managed). With none it is `active` from the create.
 
 If the status is not `active` after a few minutes, review the service's actions to diagnose: `np_list {entity: "service/action", params: {serviceId: "<service_id>"}}`
 
-If the action is `failed`, check the `results` field for the error message.
+If the action is `failed`, check the `results` field for the error message. If the service is `pending` and the list is empty, the action was never created: see below.
+
+#### A service stuck in `pending`
+
+A service that is `pending` with no actions is missing the step that would have moved it. Read its specification's action specifications (step 4) and finish the flow:
+
+- **The specification has a `create` action with `managed: false`**: create it now, as in request 2 above. A `create` action is accepted while the service is `pending`.
+- **The specification has no `create` action**: `np_patch {entity: "service", id: "<service_id>", body: {"status": "active"}}`. Nothing else will move it.
+
+A link cannot be created on a service until the service is `active`.
 
 ### Known service specifications (reference)
 
@@ -242,7 +302,7 @@ If the action is `failed`, check the `results` field for the error message.
 
 ### Notes
 
-- The service is created `pending` and goes to `creating` → `active` when the agent provisions it
+- With a `create` action the service is created `pending` (or `creating`, when the action is managed) and reaches `active` when the agent provisions it. With no `create` action it is `active` only because the create sent `"status": "active"`
 - The service's `entity_nrn` decides which application it belongs to (owned)
 - After creating the service, you normally need to **link** it to the application (see `service-links.md`)
 - The `"entity": "service"` field the frontend sends in the service create is NOT required by the API
@@ -256,24 +316,30 @@ Deletes an existing service and destroys its provisioned resources.
 
 ### Mandatory deletion flow
 
-**IMPORTANT**: a direct `np_delete {entity: "service", id}` returns 403 (Forbidden). Deletion is done by creating a **delete action** the agent processes to destroy the resources.
+**IMPORTANT**: how a service is deleted depends on the `delete` action of its specification, read the same way as the `create` one:
 
-> **EXCEPTION**: services in `failed` state CAN be deleted with a direct `np_delete {entity: "service", id}` (returns 200). They need no action because no provisioned resources exist to destroy.
+| The specification has… | How to delete |
+| --- | --- |
+| a `delete` action with `managed: false` | Create that action (steps below). A direct `np_delete {entity: "service", id}` is refused with a 400 that says to use the `delete` action |
+| a `delete` action with `managed: true` | `np_delete {entity: "service", id: "<service_id>"}`. The platform creates the action and answers with the service in `deleting` |
+| no `delete` action | `np_delete {entity: "service", id: "<service_id>"}` removes it directly |
 
-> **IMPORTANT**: before deleting a service, check it has **no active links**. Delete the links first (see `service-links.md`) and then the service.
+> **IMPORTANT**: before deleting a service, check it has **no links**, archived ones included. Delete the links first (see `service-links.md`) and then the service.
 
-#### Shortcut: services in `failed` state
+A `delete` action runs on a service that is `active`, `failed`, `cancelled` or `archived`. A `failed` service is deleted the same way as an active one.
 
-If the service is `failed`, it can be deleted directly without a delete action: `np_delete {entity: "service", id: "<service_id>"}`
+#### A service that was never provisioned
 
-No need to read action specifications or create actions. The direct DELETE returns 200. For services in any other state (`active`, `creating`, etc.), follow the full flow below.
+A service still `pending` (its `create` action was never created, or never ran) cannot run the `delete` action. Either finish the create (see "A service stuck in `pending`"), or remove the record with `np_delete {entity: "service", id: "<service_id>", filters: {force: true}}`.
+
+**WARNING**: `force` removes the service without running any action. Use it only when nothing was provisioned; on a provisioned service it leaves the resources orphaned.
 
 #### Step 1: Service and its delete action specification
 
 - Service detail: `np_read {entity: "service", id: "<service_id>"}`
 - Action specifications (look for `type: "delete"`): `np_list {entity: "service_specification/action_specification", params: {serviceSpecificationId: "<spec_id>"}}`
 
-From the action specifications keep the `type: "delete"` one and take its `id` and `parameters.schema`.
+From the action specifications look for the `type: "delete"` one and take its `id`, its `managed` flag and its `parameters.schema`. The steps below are for a `delete` action with `managed: false`; for the other two cases use the table above.
 
 #### Step 2: Confirm with the user
 
