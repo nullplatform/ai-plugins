@@ -34,7 +34,7 @@ description: Generate, modify, and persist nullplatform dynamic reports (dashboa
 
 ### np-checklist
 
-description: Author, link, test and read Nullplatform approval checklists, and answer their manual items. Use when the user asks to create, validate, update or delete a checklist specification (formerly "checklist template"), link one to an approval action, dry-run it, read a checklist run (items, events, logs), approve, reject or withdraw a manual item or apply an override, ask for manual review, or find out why an approval request waits, failed or did not start its action.
+description: Author, link, test and read Nullplatform approval checklists, and answer their manual items. Use when the user asks to create, validate, update or delete a checklist specification (formerly "checklist template"), link one to an approval action, dry-run it, read a checklist run (items, events, logs), approve, reject or withdraw a manual item or apply an override, ask for manual review, write or debug the endpoint or workflow behind an external item or validation, or find out why an approval request waits, failed or did not start its action.
 
 ### np-catalog
 

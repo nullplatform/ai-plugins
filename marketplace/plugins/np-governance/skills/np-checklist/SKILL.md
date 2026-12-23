@@ -1,6 +1,6 @@
 ---
 name: np-checklist
-description: Author, link, test and read Nullplatform approval checklists, and answer their manual items. Use when the user asks to create, validate, update or delete a checklist specification (formerly "checklist template"), link one to an approval action, dry-run it, read a checklist run (items, events, logs), approve, reject or withdraw a manual item or apply an override, ask for manual review, or find out why an approval request waits, failed or did not start its action.
+description: Author, link, test and read Nullplatform approval checklists, and answer their manual items. Use when the user asks to create, validate, update or delete a checklist specification (formerly "checklist template"), link one to an approval action, dry-run it, read a checklist run (items, events, logs), approve, reject or withdraw a manual item or apply an override, ask for manual review, write or debug the endpoint or workflow behind an external item or validation, or find out why an approval request waits, failed or did not start its action.
 mcp:
   status: partial
   ported_from: 7f464c0
@@ -73,6 +73,7 @@ Each rule is the short form of a fact that one file owns. Read the owner before 
 20. **Match errors on the `status` and the `title`**, never on a `code`: a business error body has none (it has `type`, `status`, `title`, `detail`, `message`, often an `id`, and, on a `422`, `errors[]`). A missing permission's `403` carries the generic `code: "forbidden"` and the title "Insufficient permission"; a `403` with another title is a business refusal, not a role question. Owner: `docs/operations/troubleshooting.md`.
 21. **Names and titles are sentence case with spaces** (ids keep their machine shape). Owner: `docs/operations/specifications-crud.md`, "Titles and names".
 22. **NRNs are `<type>=<id>` pairs joined by single colons**: `organization=1:account=2:namespace=3`. The API refuses a double colon with `400` "Illegal NRN string" before validating anything.
+23. **When the action creates a deployment or a deployment group, an external check or validation reads the environment from `details.deployments[]`: every deployment, and an empty list is refused.** Reading only the first one can approve production by looking at another environment. Any other action, an update to a deployment included, brings no list: the owner says what to read there. On a deployment group `deployment_dimensions` is absent and `item_id` may start with `s<n>__`; the callback takes `callback_url` as it arrived. Owner: `docs/concepts/external-dispatch.md`.
 
 ## Operations and their calls
 
@@ -129,6 +130,7 @@ Read the file when its condition holds, before you act: `np_skill_read {name: "n
 | Write or change a definition: item types, `behavior`, override, `applies_when`, per-deployment items, visibility, `output` and `x-display` | `docs/concepts/item-types.md` |
 | Choose between derived aggregation and a custom `expression`, or explain an `outcome_reason` | `docs/concepts/aggregation.md` |
 | Give a manual item `inputs` or `validations`, restrict who may answer, or use an external validation | `docs/concepts/inputs-and-validations.md` |
+| Write, review or debug the HTTP endpoint or workflow behind an `external` item or an external validation, or choose the `inputs` it is sent | `docs/concepts/external-dispatch.md` |
 | Tell a person which role they need, or meet a `403` | `docs/concepts/permissions.md` |
 | Create, update, validate, dry-run or delete a specification, or name items | `docs/operations/specifications-crud.md` |
 | Link or unlink a specification, or find which actions use a version | `docs/operations/action-association.md` |

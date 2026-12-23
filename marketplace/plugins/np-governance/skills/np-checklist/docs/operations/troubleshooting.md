@@ -144,6 +144,7 @@ The rules: `docs/concepts/modes.md`, "Deployment groups". The read: `docs/operat
 | A retry refused on a composite run | The item belongs to an entry that closed and takes no retry while the run waits | Cancel and redeploy, or wait for the run to resolve |
 | An entry, or a whole group run, is born failed | A child deployment's own approval was `denied` or `auto_denied` when the group was created | Read the child's approval; fix the cause and redeploy the group |
 | A group has no run, each checklist child has its own, and the group cannot be approved | The group mixes checklist actions and policy actions: not supported | Make the group's scopes use one mode. Approving the group answers `400` ("The aggregated requests of this approval are gated by a checklist; this approval cannot be approved or denied directly…") until every child allows it, and denying it is refused while a checklist child's run is open; cancelling ends it |
+| An external validation or an `external` item that passes on a single deployment refuses or fails on a deployment group | The system behind it reads a field that a group's dispatch does not carry (`deployment_dimensions`, `metadata`, `details.scope`), or compares `item_id` with its `s<n>__` prefix or its `__<deployment id>` suffix | Read every environment from `details.deployments[]`, and compare the id without them: `docs/concepts/external-dispatch.md` |
 | An answer on a fan-out's id | See "Answering an item", "The requested item state transition is not allowed" | Answer each child |
 
 ## Diagnose a "stuck" run
