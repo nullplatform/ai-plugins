@@ -39,13 +39,15 @@ That is part of a dispatch. All the fields:
 - Always: `action`, `kind`, `run_id`, `item_id`, `callback_url`, `callback_token`, `inputs`, `approval_request_id`, `details`.
 - On a deployment or a deployment group, also `application_id`, `release_id`, `build` (`id`, `branch`, `metadata`) and
   `requested_by` (`user_id`, `email`).
-- On a single deployment, never on a group: `deployment_dimensions` and `metadata`.
+- On a single deployment, never on a group: `deployment_dimensions` and `metadata`. An action on a scope brings
+  `deployment_dimensions` too.
 - Only an external item: `timeout_seconds`.
 - Only an external validation: `validation_id`, never prefixed, and `dispatch_id`, which the workflow trigger does not expose.
 
 ## Single deployment and deployment group
 
-A group has no single deployment, so the fields that describe one are absent:
+This is what arrives when the action creates a deployment or a group. A group has no single deployment, so the fields that
+describe one are absent:
 
 | Field | Single deployment | Deployment group |
 |---|---|---|
@@ -60,11 +62,12 @@ A group has no single deployment, so the fields that describe one are absent:
 - Each element of `details.deployments[]` is a deployment with its whole `scope`, and its `deployment_strategy` when it has one.
   In a group it also has its `previous_release`. In both cases that value is `null` when the scope has nothing deployed.
 - On a composite run, the list holds only the deployments of the item's entry.
-- A checklist on another action (a scope, a secret) carries that action's entities in `details`, and no `deployments[]`.
+- **Any other action brings no `deployments[]`,** an update to a deployment included: `details` carries that action's entities.
 
 ## The environment
 
-Read it from `details.deployments[].scope.dimensions`. The list arrives in both cases, so one validator serves both.
+Read it from `details.deployments[].scope.dimensions`. The list arrives when a deployment or a group is created, so one validator
+serves both.
 
 ```js
 const deployments = details?.deployments ?? [];
@@ -74,6 +77,11 @@ const passed = deployments.length > 0 && deployments.every(({ scope }) => ALLOWE
 - **Check every deployment, never only the first.** One checklist can cover several environments: in the example above, a
   validator that reads `deployments[0]` looks at staging and approves production.
 - **Refuse an empty list.** `every` on an empty list is `true`: it approves without looking.
+- **On any other action there is no list,** and that code refuses. On an update to a deployment, read `details.scope.dimensions`
+  instead, and refuse when it has no environment. A group never carries `details.scope`.
+- **On a change to a scope, `details.scope` and `deployment_dimensions` show the scope as the request would leave it**
+  (`docs/concepts/model.md`), so a request on a production scope can show another environment. Refuse when
+  `details.requested.dimensions` is present.
 - An item that runs once per deployment receives the whole list too, not only its deployment. To judge only its own, find it in the
   list by the deployment id that ends `item_id`, and refuse when it is not there.
 
@@ -94,8 +102,8 @@ const passed = deployments.length > 0 && deployments.every(({ scope }) => ALLOWE
 
 ## Sending the data in `inputs`
 
-The environment needs no input: `details.deployments[]` already carries it. When the specification sends data anyway, the form
-decides how many items a group opens:
+When a deployment or a group is created, the environment needs no input: `details.deployments[]` already carries it. When the
+specification sends data anyway, the form decides how many items a group opens:
 
 | `inputs` reads | Single deployment | Deployment group |
 |---|---|---|
@@ -106,12 +114,15 @@ decides how many items a group opens:
 
 - In an external item `{{ item.id }}` renders `""`: send a constant.
 - A declared `for_each: deployments` also opens one item per deployment, on a single deployment too (one child, with the suffix).
+  When the action brings no list, an update to a deployment included, that item opens none and is `skipped`: it checks nothing.
   The rest of the expansion: `docs/concepts/item-types.md`, "One item per deployment".
 
 ## Reviewing a validator
 
-1. The environment comes from `details.deployments[]`, not from `deployment_dimensions`, `details.scope` or `deployments[0]`.
-2. Every deployment is checked, and an empty list or a deployment with no environment is refused.
+1. For a deployment or a group being created, the environment comes from `details.deployments[]`, not from `deployment_dimensions`,
+   `details.scope` or `deployments[0]`. On an update to a deployment, it comes from `details.scope`.
+2. When a deployment or a group is created, every deployment is checked, or only the item's own when it runs once per deployment,
+   and an empty list is refused. On any action, a missing environment is refused.
 3. The item is compared by a constant in `inputs`, or by its id without the prefix and the deployment suffix.
 4. The answer goes to `callback_url` as it arrived.
 5. It was tried on a single deployment, on a group gated by one action and on a composite run.

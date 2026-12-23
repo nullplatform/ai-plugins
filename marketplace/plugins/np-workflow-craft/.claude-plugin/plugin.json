@@ -1,6 +1,6 @@
 {
   "name": "np-workflow-craft",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "Build, publish, run, and debug workflows on the Nullplatform workflow engine via REST",
   "author": {
     "name": "Nullplatform",

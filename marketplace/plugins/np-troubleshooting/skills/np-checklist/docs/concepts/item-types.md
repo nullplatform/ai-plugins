@@ -196,7 +196,8 @@ context carries `deployment_group` and `deployments[]`. On such a run:
 - An item that declares `for_each: deployments` expands the same way. It may also set `aggregation` (`all` or `any`),
   `group_title` and `group_description`. The inferred expansion always aggregates with `all`.
 - Outside a deployment group nothing is inferred: an item that reads the deployment runs once. An item that declares
-  `for_each: deployments` still expands on a single deploy, into one child.
+  `for_each: deployments` still expands when a single deployment is created, into one child. On an action that brings no
+  `deployments[]`, an update to a deployment included, it is `skipped`.
 - A group whose deployments are gated by different checklist actions expands inside each entry, over that entry's deployments
   only: `docs/concepts/modes.md`.
 
