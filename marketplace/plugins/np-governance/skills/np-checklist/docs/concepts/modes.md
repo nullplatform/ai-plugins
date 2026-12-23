@@ -114,7 +114,8 @@ A composite run reads as one flat run with these differences from a regular one:
   `outcome_reason`.
 - Every item id carries the entry prefix `s<n>__` at every depth, in the run read, events, logs and every operation on an item
   (`s1__security_signoff`; a child of a per-deployment item is `s1__security_signoff__501`). An id with no prefix, or with an
-  unknown one, is refused with `400` "The checklist specification ID is not valid".
+  unknown one, is refused with `400` "The checklist specification ID is not valid". An external system receives the prefixed
+  id too, and how it compares it is in `docs/concepts/external-dispatch.md`, "The item id".
 - `action_config.on_checklist_fail` is the effective one across the entries, and `action_config.specifications[]` lists each
   entry's.
 - `execution.trigger` is the strictest of the entries (`explicit`, then `automatic_approval`, then `any_approval`).

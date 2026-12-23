@@ -281,10 +281,9 @@ validating --the dispatch failed-->    pending (failed_attempt recorded)
 
 ### The workflow side
 
-The dispatch is a notification with action `checklist:item:validation_dispatched`, routed by `kind`. It carries the run,
-the item, the `validation_id`, the rendered `inputs`, a `callback_url` and a `callback_token` that works for this
-validation only. A workflow subscribes with the plugin `np-checklist-trigger` set to that action; the trigger exposes
-`validationId`, `callbackUrl`, `callbackToken` and `inputs`.
+The dispatch is a notification with action `checklist:item:validation_dispatched`, routed by `kind`. A workflow subscribes
+with the plugin `np-checklist-trigger` set to that action. The fields that arrive, and how one validator reads the
+environment and the item id on a single deployment and on a deployment group: `docs/concepts/external-dispatch.md`.
 
 An external validation is a different contract from an external item's dispatch:
 

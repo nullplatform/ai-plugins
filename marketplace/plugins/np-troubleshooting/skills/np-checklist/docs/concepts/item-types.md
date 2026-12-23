@@ -70,7 +70,8 @@ rejecting and withdrawing: `docs/operations/manual-approvals.md`.
 ### `external`
 
 Delegates the check to one of your systems. The platform dispatches an event carrying the item's `kind` and `inputs`, and
-waits for the system to report the result; a workflow subscribed to the same `kind` is the usual consumer.
+waits for the system to report the result; a workflow subscribed to the same `kind` is the usual consumer. The fields that
+system receives, and where it reads the environment: `docs/concepts/external-dispatch.md`.
 
 | Key under `external` | Rule |
 |---|---|
@@ -194,7 +195,8 @@ context carries `deployment_group` and `deployments[]`. On such a run:
   Reading another such item's `status` reads the group's status, not one child's.
 - An item that declares `for_each: deployments` expands the same way. It may also set `aggregation` (`all` or `any`),
   `group_title` and `group_description`. The inferred expansion always aggregates with `all`.
-- A single deploy is unchanged, and so is a deployment run: they never expand.
+- Outside a deployment group nothing is inferred: an item that reads the deployment runs once. An item that declares
+  `for_each: deployments` still expands on a single deploy, into one child.
 - A group whose deployments are gated by different checklist actions expands inside each entry, over that entry's deployments
   only: `docs/concepts/modes.md`.
 
@@ -225,7 +227,8 @@ security_signoff           type group, aggregation all, fan_out { source: deploy
   asks for one sign-off per child and validates against its deployment. A title with placeholders renders per child.
 - On a composite run every id carries the entry prefix too: `s1__security_signoff` and `s1__security_signoff__501`.
 - Dispatch, results, answers and retries address each **child** by its own id. The group's id is not answerable: sign the
-  children (`docs/operations/manual-approvals.md`).
+  children (`docs/operations/manual-approvals.md`). A child's dispatch still lists every deployment of its checklist:
+  `docs/concepts/external-dispatch.md`.
 - The snapshot does not mark which groups were expanded. Compare it with the specification's `definition`.
 - A dry run predicts such an item flat, against the group's context, without expanding it, so a preview can approve where the
   run fails.
