@@ -31,14 +31,16 @@ These defaults are inherited when the action item is created. Each action item c
 
 ## Recommended categories
 
-| Category | Slug | Description | Recommended config |
-|----------|------|-------------|-------------------|
-| Security Vulnerability | `security-vulnerability` | CVEs, security issues | `max_deferral_days: 90` |
-| Cost Optimization | `cost-optimization` | Rightsizing, unused resources | (defaults) |
-| Performance Optimization | `performance-optimization` | Slow queries, bottlenecks | (defaults) |
-| Technical Debt | `technical-debt` | Refactoring, version upgrades | (defaults) |
-| Compliance | `compliance` | Regulatory requirements | (defaults) |
-| Deprecation | `deprecation` | Deprecated APIs/libs | (defaults) |
+| Category | Description | Recommended config |
+|----------|-------------|-------------------|
+| Security Vulnerability | CVEs, security issues | `max_deferral_days: 90` |
+| Cost Optimization | Rightsizing, unused resources | (defaults) |
+| Performance Optimization | Slow queries, bottlenecks | (defaults) |
+| Technical Debt | Refactoring, version upgrades | (defaults) |
+| Compliance | Regulatory requirements | (defaults) |
+| Deprecation | Deprecated APIs/libs | (defaults) |
+
+Do not guess a category's `slug` from its name. It is unique across every organization, so the API adds a number when it is taken (`technical-debt-3`). Look it up by name, as in step 1 of "Pattern: ensureCategory" below.
 
 ## Recommended units
 

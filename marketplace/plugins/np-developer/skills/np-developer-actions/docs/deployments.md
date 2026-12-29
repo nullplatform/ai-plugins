@@ -228,12 +228,12 @@ From the result take:
 | `approved` | `executing` | Running | Wait. If it stays `executing`, the question is whether it can be executed again (`needs CLI: asking whether an approval can be executed` — no tool does it yet: read `execution_status` and its age from the approval instead): `can_execute: true` means whatever was running it died (over 60 s): retry with `np_create {entity: "approval/execute", id: "<approval_id>"}` or cancel with `np_create {entity: "approval/cancel", id: "<approval_id>"}`, after confirming with the user; `false` + `Approval is already executed` means it is still running |
 | `approved` | `success` | Done | Continue flow |
 | `approved` | `failed` | Execution failed | Diagnose; it is retried with `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
-| `approved` | `expired` | Execution window expired | Tell the user, may need to recreate |
+| `approved` | `expired` | Execution window expired | Option 4 below |
 | `auto_approved` | `*` | Policies passed, auto-approved (the engine starts it) | Continue flow; with `failed`, or `executing` for over 60 s, like the `approved` rows |
 | `auto_denied` | - | Policies rejected automatically | Show failed policies, suggest fixes |
 | `denied` | - | Rejected manually | Tell the user |
 | `cancelled` | - | Cancelled | Tell the user |
-| `expired` | - | Expired with no reply | Tell the user, recreate the deployment if needed |
+| `expired` | - | The deadline to reply passed | Option 4 below |
 
 Analyze `policy_context.policies[]` to find which policies failed (`passed: false`) and which conditions were not met (`evaluations[].result: "not_met"`).
 
@@ -242,7 +242,7 @@ Analyze `policy_context.policies[]` to find which policies failed (`passed: fals
 1. **`auto_denied` or `denied`**: fix and recreate with values that meet the policies, or escalate to an administrator
 2. **`pending`**: tell the user to request approval through the right channel (Slack, nullplatform UI). If they have permission, approve with `np_create {entity: "approval/approve", id: "<approval_id>", body: {}}` (check the body with `np_describe {entity: "approval/approve", include_body_schema: true}`; confirm first)
 3. **`approved` + `execution_status: pending`**: the deployment was approved but must be started: `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user (or the user starts it from the nullplatform UI)
-4. **`expired`**: recreate the deployment if the approval window expired
+4. **`expired`**, as `status` or as `execution_status`: read the deployment first and go by its status, not the approval's, which reads `expired` once the deadline to reply passes even if it already ran. A deployment still in `creating_approval` may stay there, and its approval can no longer be started or cancelled. Tell the user; if they still want it, create a new deployment: the parked one does not block it. Not when it has a `deployment_group_id` and its group (`np_read {entity: "deployment_group", id: "<deployment_group_id>"}`) is still in `creating_approval`: the group's approval can still start this deployment, so settle the group instead of creating another
 
 ##### 10a-CHK: Approvals in checklist mode
 
@@ -256,7 +256,8 @@ What matters in the result:
 - `context_snapshot`: the context it was evaluated against (same addressing as the queries: `build.metadata.coverage` in the query is read from `.build.metadata.coverage` here). Comparing query vs snapshot says EXACTLY which value failed.
 - `action_config.on_checklist_fail`: `deny` | `pending` (default) | `manual`: decides what happens on failure. With `deny` the approval ends `auto_denied` (terminal, no `ask_for_manual`); with `pending` the agent loop below applies (retryable fail, nobody notified); with `manual` a fail goes STRAIGHT to classic review (no retryable fail: it is already in the waiting room, only waiting for approval or cancelling remains).
 - A **deployment group** whose gated deployments depend on ONE checklist action has one common run with that action (the group's approval carries it in `approval_action_id`), covering only those deployments: in the run, `deployments` and `deployment_group.deployments_amount` count only the gated ones, while the approval still lists the whole group. A deployment whose scope has no approval action is not evaluated.
-- A **deployment group** whose deployments depend on DIFFERENT checklist actions has ONE composite run, with no single action or spec: `specification_id` is `null`, the group's approval has `approval_action_id: null`, the entries (one per action, with its spec and its deployments) are in `specification_snapshot.specifications[]`, and every item id carries the prefix `s<n>__` (`s2__coverage_gate`). `action_config.on_checklist_fail` is the effective one and `action_config.specifications[]` holds each entry's. An entry with `deny` that fails fails the whole run; one with `manual`/`pending` waits for the others. Mixing checklist actions with policy actions in one group is NOT supported (the group has no run, it is not approved until every child with a checklist ends approved and, while a child's run is still open, it is not rejected directly either: it is cancelled). Detail: `np_skill_read {name: "np-checklist"}`.
+- A **deployment group** whose deployments depend on DIFFERENT checklist actions has ONE composite run, with no single action or spec: `specification_id` is `null`, the group's approval has `approval_action_id: null`, the entries (one per action, with its spec and its deployments) are in `specification_snapshot.specifications[]`, and every item id carries the prefix `s<n>__` (`s2__coverage_gate`). `action_config.on_checklist_fail` is the effective one and `action_config.specifications[]` holds each entry's. An entry with `deny` that fails fails the whole run; one with `manual`/`pending` waits for the others. Detail: `np_skill_read {name: "np-checklist"}`.
+- A **deployment group** that mixes checklist deployments with others gated by policies (NOT supported) or by a person (an action with neither a checklist nor policies) has NO run: each checklist deployment has its own. The group is not approved until every deployment with a checklist ends approved. While one of their runs is still open, the group cannot be denied directly: cancel it instead. A checklist that fails with `deny` denies the whole group, unless the group has an approval action of its own. Detail: `np_skill_read {name: "np-checklist", path: "docs/concepts/modes.md"}`.
 - `available_actions`: available verbs (`ask_for_manual`, `cancel`, `override`).
 - `execution`: `{ trigger, automatic_run, on_approval }`: what the approval does with the deployment once approved. `on_approval: execute` → it starts by itself; `wait` → it waits for someone to start it (`np_create {entity: "approval/execute", id: "<approval_id>"}`). `trigger` is the spec's `definition.execution_trigger` (`explicit` if not declared) and `automatic_run` says whether no person or external system took part in the run. The API computes it with the same rule it executes by: read it, don't re-derive it (full rule: `np_skill_read {name: "np-checklist"}`).
 
@@ -278,10 +279,11 @@ While the checklist evaluates (external items running analysis, agents auditing,
 | `auto_approved` | `approve` + `execution.on_approval: execute` | Gates passed and the deployment started by itself | Monitor the deployment (step 10); with `execution_status: failed`, retry with `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
 | `auto_approved` | `approve` + `execution.on_approval: wait` | Gates passed, start missing | Start it: `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
 | `approved` | `approve_with_override` | A gate failed and an override unblocked it | By `execution.on_approval`, like the two rows above (only `any_approval` starts by itself) |
-| `pending` | `null` (aggregate `pending_items`) | Manual/external items pending | See `items_summary.first_pending_actionable_by_me`; a reviewer resolves items with the np-checklist skill (`np_skill_read {name: "np-checklist"}`) |
+| `pending` | `null` (aggregate `pending_items`) | Manual/external items pending | List the run's pending `items[]`. A person answers the manual ones in the nullplatform UI (rule 4 below) |
 | `pending` | `fail` + `on_checklist_fail: pending` | **Retryable fail**: nobody was notified | Agent loop (below) |
 | `pending` | `fail` + `outcome_reason: requested_manual_review` | Already escalated to classic review | Wait for human approval; then start it, unless `execution.on_approval: execute` (`any_approval`): then the reviewer's approve starts it |
 | `auto_denied` | `fail` (action with `deny`) | Gates failed, denied | Fix the cause and recreate the deployment |
+| `expired` | any | The deadline to reply passed | Same as in policy mode: option 4 of step 10a.1 |
 
 **Agent loop for the retryable fail** (the design case: the checklist is an educational gate, e.g. compliance with architecture decisions, and an agent can resolve it alone without bothering a human):
 
@@ -295,7 +297,7 @@ Rules for the agent:
 1. **ALWAYS prefer fix-and-redeploy** over `ask-for-manual`: the checklist exists to teach the standard, not to generate exception requests.
 2. `ask-for-manual` is requester-only: it works only with the same identity that created the deployment.
 3. A failed `informational` item does NOT block: spend no effort on it.
-4. The checklist's `manual` items are resolved by a reviewer (np-checklist skill); if `first_pending_actionable_by_me` is not null, the caller itself can resolve it.
+4. The checklist's `manual` items are answered by a person, in the nullplatform UI; each item's validations decide who may. Whether this connection's identity may answer one is the item's `actionable_by_me` in the run, not the approval's `first_pending_actionable_by_me`, which is computed for the requester whoever reads it. If the user asks why an identity cannot answer: `np_skill_read {name: "np-checklist", path: "docs/operations/manual-approvals.md"}`.
 
 ##### 10a.2: Show evaluated policy detail
 
@@ -360,7 +362,7 @@ If the status is `failed`:
 | `creating_approval` then `cancelled` | Policies reject (coverage, vulns) | Check build quality, deploy from the UI |
 | `creating_approval` with `auto_denied` | Policies rejected automatically | Check the approval's `policy_context.policies[]` to see what failed |
 | Approval `pending` with `checklist.final_outcome: fail` | Retryable checklist fail (checklist mode, `on_checklist_fail: pending`) | Read the failed gates of the run, fix the cause, cancel and redeploy (step 10a-CHK) |
-| Approval `expired` | Approval window expired with no reply | Recreate the deployment if needed |
+| Approval `expired` | The deadline to reply, or the window to start it, passed | Read the deployment: it may still be in `creating_approval` (step 10a.1, option 4) |
 | `failed` with no messages | The agent didn't process the notification | Check notification channels and the agent |
 | BackOff events in messages | Container crashes on start | Check logs: health check path, port, environment variables |
 | Timeout in `deploying` | Health check doesn't answer | Check `initial_delay_seconds`, the app's port |
@@ -566,7 +568,7 @@ Starts a deployment that was already approved. Whether the deployment starts by 
 
 A deployment that belongs to a `deployment_group` does not start from its own approval: the group's approval starts it.
 
-The group's approval request is gated by the checklist actions of its deployments' scopes. If they all share one checklist action, the group has a regular checklist run with that action, covering only the deployments it gates (a deployment whose scope has no approval action is not evaluated). If they differ, the group has one composite run with an entry per action (read `specification_snapshot.specifications[]`; the request's `approval_action_id` is `null`): see rule 18 of `np-checklist`. A group whose scopes mix checklist actions and policy-mode actions is not supported: the group gets no checklist run, each checklist deployment runs its own, and the group cannot be approved until every checklist deployment finished approved, nor denied directly while a checklist deployment's run is open (cancel it instead). Configure the scopes of a group to use one mode.
+The group's approval request is gated by the checklist actions of its deployments' scopes. If they all share one checklist action, the group has a regular checklist run with that action, covering only the deployments it gates (a deployment whose scope has no approval action is not evaluated). If they differ, the group has one composite run with an entry per action (read `specification_snapshot.specifications[]`; the request's `approval_action_id` is `null`): see rule 15 of `np-checklist`. A group that mixes checklist deployments with others gated by policies (not supported) or by a person has no run: what approves or denies it is in step 10a-CHK. Configure the scopes of a group to use one mode.
 
 **Tool:** `np_create {entity: "approval/execute", id: "<approval_id>"}` (no body). It is a write: confirm with the user first, and it goes through only if this connection's token allows it. `needs CLI: asking whether an approval can be executed` — no tool does it yet: work it out from the approval as described below.
 

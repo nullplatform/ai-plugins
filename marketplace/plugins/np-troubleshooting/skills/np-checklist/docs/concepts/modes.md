@@ -55,7 +55,7 @@ override of the action's checklist:
 
 - `auto`, or no value: the default above.
 - `checklist`: the request must run on a checklist. When the matched action links no specification, or a deployment group has no
-  checklist action of its own and its children are gated by no checklist action or by checklist and policy actions mixed, it
+  checklist action of its own and its children are gated by no checklist action or by a checklist mixed with policies or a person, it
   fails with `400` and the title "The requested approval_mode='checklist' could not be
   honoured". A request for anything but a group that matches no action fails earlier, whatever the mode: `400` "There is not
   a action for the given parameters".
@@ -78,7 +78,7 @@ group matches no action of its own, the backend reads the latest approval reques
 |---|---|
 | All share one checklist action | A regular run of that action. The request carries it as its action |
 | Gated by different checklist actions | **One composite run**, with one **entry** per action |
-| A mix of checklist actions and policy actions | **No run**: not supported, see below |
+| Some by a checklist action, others by policies or by a person | **No run**: see "A group that mixes a checklist with policies or a person" |
 | None gated by a checklist | No checklist run: the group follows its deployments' policies, or goes to a person when none has policies (`mode: manual`) |
 
 Other rules of a group:
@@ -149,17 +149,23 @@ sent `context` and builds one from the entity, so it needs `entity_id`. Include 
 against the run's `context_snapshot` with `deployments` cut down to the entry's `deployment_ids`. The call and its body:
 `docs/operations/specifications-crud.md`.
 
-### A group that mixes checklists and policies
+### A group that mixes a checklist with policies or a person
 
-A group whose scopes use checklist actions for some deployments and policy actions for others is not supported. The group gets
-no checklist run: each checklist deployment evaluates its own, the policies of the others are evaluated as usual, and:
+An action with neither a specification nor policies asks a person, in a group as for a deployment on its own. A group with
+checklist deployments and others gated by policies (not supported) or by a person gets no checklist run: each checklist
+deployment evaluates its own, the policies of the others are evaluated as usual, and:
 
 - Approving the group is refused with `400` and a title that starts "The aggregated requests of this approval are gated by a
   checklist" until the latest request of every deployment
   allows it. A checklist deployment must be stored `approved` or `auto_approved`; a policy deployment must not be `denied`,
-  `auto_denied`, `expired` or `cancelled`. A group whose own policies denied it cannot be approved either.
+  `auto_denied`, `expired` or `cancelled`. A deployment that asks a person holds nothing back: whoever approves the group
+  decides it. A group whose own policies denied it cannot be approved either.
 - Denying the group is refused with the same title while a checklist deployment's run is still open. Cancel the group
   instead.
+- **A checklist that denies its deployment denies the group**, when the group has no action of its own. A deployment's run that
+  fails with `on_checklist_fail: deny`, before or after the group is created, leaves the group `auto_denied` and its pending
+  deployments `denied`. The other checklists still open are closed, and those deployments' requests end `cancelled`. A run that
+  fails with `pending` or `manual` denies nothing.
 
 Configure the approval actions so the scopes of one group use one mode.
 
