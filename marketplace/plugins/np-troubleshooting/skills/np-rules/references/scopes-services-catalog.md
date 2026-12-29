@@ -7,15 +7,18 @@ verified, and the gotchas behind them.
 
 #### Inventory: which scopes and services exist
 
-Two public docs pages, raw markdown (no auth, ~1–3k tokens each). `needs CLI: curl` — this server
-has no tool that fetches a URL. Ask the user to run these and paste the table under "Samples":
+Two docs pages, read with `np_docs_read` (~1–3k tokens each); the table is under "Samples":
 
-```bash
-# Services: one row per service (a repo with a server and a DB is two rows)
-curl -fsSL https://docs.nullplatform.com/docs/services/sample-services.md    # page "Sample services", table under "Samples"
-# Scopes: one row per scope type (a repo can hold several)
-curl -fsSL https://docs.nullplatform.com/docs/agent-backed-scopes/sample-scopes.md # page "Sample scopes", table under "Samples"
-```
+- Services, one row per service (a repo with a server and a DB is two rows):
+  `np_docs_read {path: "docs/services/sample-services.md"}` (page "Sample services")
+- Scopes, one row per scope type (a repo can hold several):
+  `np_docs_read {path: "docs/agent-backed-scopes/sample-scopes.md"}` (page "Sample scopes")
+
+The tool reads this server's copy of the docs, and its `indexed_at` says how old that copy is.
+The pages change more often (see the daily sync below). When the copy is days old and the
+answer depends on a recent entry, the live pages are still public, without a login: the user
+can open `https://docs.nullplatform.com/docs/services/sample-services.md` (or
+`…/docs/agent-backed-scopes/sample-scopes.md`) and paste the table.
 
 **Read the table instead of crawling repos**: it already carries what a choice needs. Then:
 
@@ -41,7 +44,7 @@ curl -fsSL https://docs.nullplatform.com/docs/agent-backed-scopes/sample-scopes.
 - An entry not in the wiring table exists, but its requirements module and selector are
   unverified: read them from the repo at its resolved tag (notes 3–6) and confirm with the
   user. Never guess.
-- If the user cannot provide the pages, or a page lacks its table or section, stop and tell the
+- If `np_docs_read` finds no such page, or a page lacks its table or section, stop and tell the
   user. Do not fall back to the wiring table as an inventory.
 
 Both pages are kept up to date by a daily sync in `nullplatform/docsite` that opens a reviewed
@@ -52,7 +55,8 @@ scope type, such as the `scopes-networking` override, are left out), and marks a
 private or deleted repos **Deprecated**. Two consequences:
 
 - **A public `services-*` / `scopes-*` repo with a release that is not on a page yet is not an
-  error** — it may be waiting in the pending sync PR (up to a day). Treat it as existing but
+  error** — it may be waiting in the pending sync PR (up to a day), or be newer than this
+  server's copy of the pages (`indexed_at`). Treat it as existing but
   unindexed and tell the user. One without a release, or still with template placeholders,
   is not ready for use.
 - **Never edit the pages to add or remove entries** — that is the sync's job, and a manual row

@@ -8,7 +8,6 @@ mcp:
     - "kubectl, cloud CLIs (aws, gcloud, az, oci), helm: the IaC rule's read-only checks and the identity verification run outside this server"
     - "tofu/terraform plan and apply, reading TF state: local by nature"
     - "gh api to list a repo's contents (verifying requirements module paths)"
-    - "curl of the docs inventory pages (sample-services.md, sample-scopes.md): no URL-fetch tool"
     - "resolve-worker-package.sh (worker image env + spec at tag) and git ls-remote --tags (latest release)"
   drop: []
 ---
@@ -30,7 +29,7 @@ Two kinds of shared file:
 |------|-----------|---------|
 | `rules/iac-rule.md` | `np-infrastructure-wizard`, `np-setup-orchestrator`, `np-nullplatform-wizard`, `np-nullplatform-bindings-wizard`, `np-scope-craft`, `np-service-craft`, `np-service-creator` | "Infrastructure changes only via IaC": forbids cloud / TF-modeled entity mutation outside Terraform code; lists allowed read-only operations; defines the carve-out for workflow-managed entities (scopes, deployments, parameters, etc.). |
 | `rules/ask-dont-infer-rule.md` | skills that target an organization, cloud account or domain | Identity and scope come from the user, never from state found on the machine; a local check may only verify what the user said. |
-| `references/scopes-services-catalog.md` | `np-infrastructure-wizard`, `np-nullplatform-wizard`, `np-nullplatform-bindings-wizard`; `np-service-guide`, `np-service-craft`, `np-scope-guide`, `np-scope-craft` | How to read the scope/service **inventory** from the public docs pages (`docs.nullplatform.com/docs/services/sample-services.md` for services, `…/docs/agent-backed-scopes/sample-scopes.md` for scopes), plus the verified **wiring data** (`service_path`, requirements module paths, IAM selectors) the three setup layers derive from. Refs are resolved at use, not stored. |
+| `references/scopes-services-catalog.md` | `np-infrastructure-wizard`, `np-nullplatform-wizard`, `np-nullplatform-bindings-wizard`; `np-service-guide`, `np-service-craft`, `np-scope-guide`, `np-scope-craft` | How to read the scope/service **inventory** from the docs pages with `np_docs_read` (`docs/services/sample-services.md` for services, `docs/agent-backed-scopes/sample-scopes.md` for scopes), plus the verified **wiring data** (`service_path`, requirements module paths, IAM selectors) the three setup layers derive from. Refs are resolved at use, not stored. |
 
 ## How to consume a shared file from another skill
 
