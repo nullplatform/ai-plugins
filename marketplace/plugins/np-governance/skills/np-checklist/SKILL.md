@@ -65,7 +65,7 @@ Each rule is the short form of a fact that one file owns. Read the owner before 
 12. **Ask "can I answer?" of the run read with the reader's own token**: `items[].actionable_by_me`. Read through this server, it answers for the identity behind this connection (`np_auth_status`). The list's `checklist.items_summary.first_pending_actionable_by_me` is computed for the requester, not the reader. Owner: `docs/operations/manual-approvals.md`.
 13. **Read item states in `items[]` of the run read** (`items[].status`, `items[].state`). Owner: `docs/operations/runs-inspection.md`.
 14. **On a deployment group, an item that reads the deployment runs once per deployment.** Sign each child by its own id from `items[].id`; an answer sent to the group's id is `400`. Owner: `docs/concepts/item-types.md`, "One item per deployment".
-15. **A deployment group gated by different checklist actions has one composite run**: no single specification, item ids prefixed `s<n>__`. Mixing checklist and policy actions in one group is not supported. Owner: `docs/concepts/modes.md`.
+15. **A deployment group gated by different checklist actions has one composite run**: no single specification, item ids prefixed `s<n>__`. A group that mixes a checklist with policies (not supported) or with a person has no run, and a checklist that denies its deployment denies the group. Owner: `docs/concepts/modes.md`.
 16. **An external validation dispatches the notification action `checklist:item:validation_dispatched`** and a workflow closes it with the plugin `np-checklist-validation-resolve`. Owner: `docs/concepts/inputs-and-validations.md`, "External validations".
 17. **`on_checklist_fail` on the action (`deny`, `pending`, `manual`; unset reads `pending`) decides what a failed run does to the request.** `pending` notifies nobody until someone asks for manual review. It is the `on_checklist_fail` argument of `nullplatform_approval_action` in Terraform; where the action is not managed there, `np_patch {entity: "approval/action", id: <action_id>, body: {on_checklist_fail: "manual"}}`, with the user's explicit OK. Owners: `docs/concepts/modes.md` (choosing), `docs/operations/request-lifecycle.md` (operating).
 18. **Approval does not have to start the action.** `definition.execution_trigger` decides; read `execution.on_approval` on the run read. Starting it is `np_create {entity: "approval/execute", id: <approval_id>, body: {}}`, with the user's OK. Owners: `docs/concepts/modes.md`, `docs/operations/request-lifecycle.md`.
@@ -266,6 +266,6 @@ Both change a real request: ask the user first. The rest of what follows a run i
 
 - `np-api`: the API's entities and how to find an operation and its body (`np_describe`); authentication is the server's (`np_auth_status`).
 - `np-lake`: analytical SQL over approval requests and runs, for reports across many requests (`np_lake_query`).
-- `np-investigation-diagnostic`: approval requests that are stuck, classic mode included.
-- `np-developer-actions`: the deployments and scopes whose events create the approval requests a run evaluates.
+- `np-investigation-diagnostic`: what is wrong with a deployment, scope or service when no approval is holding it.
+- `np-developer-actions`: the deployments and scopes whose events create the approval requests a run evaluates, and their approvals in policy mode.
 - `np-rules`: the IaC rule rule 2 points to.

@@ -280,14 +280,14 @@ If the scope falls into `pending_approval` or any approval state:
 | `approved` | `executing` | Running | Wait. If it stays `executing`, the question is whether it can be executed again (`needs CLI: asking whether an approval can be executed` — no tool does it yet: read `execution_status` and its age from the approval instead): `can_execute: true` means whatever was running it died (over 60 s): retry with `np_create {entity: "approval/execute", id: "<approval_id>"}` or cancel with `np_create {entity: "approval/cancel", id: "<approval_id>"}`, after confirming with the user; `false` + `Approval is already executed` means it is still running |
 | `approved` | `success` | Done | Continue flow |
 | `approved` | `failed` | Execution failed | Diagnose; it is retried with `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
-| `approved` | `expired` | Execution window expired | Tell the user, may need to recreate |
+| `approved` | `expired` | Execution window expired | Option 4 below |
 | `auto_approved` | `pending` | Auto-approved, not executed (checklist mode with `execution.on_approval: wait`) | Start it: `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
 | `auto_approved` | `executing` / `success` | Auto-approved and already started (policy mode, or checklist mode with `execution.on_approval: execute`) | Continue flow (`executing` for over 60 s: like the `approved` row) |
 | `auto_approved` | `failed` | Auto-approved, execution failed | Diagnose; it is retried with `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user |
 | `auto_denied` | - | Policies rejected automatically | Show failed policies, suggest fixes |
 | `denied` | - | Rejected manually | Tell the user |
 | `cancelled` | - | Cancelled | Tell the user |
-| `expired` | - | Expired with no reply | Tell the user, recreate if needed |
+| `expired` | - | The deadline to reply passed | Option 4 below |
 
 Analyze `policy_context.policies[]` to find which policies failed (`passed: false`) and which conditions were not met (`evaluations[].result: "not_met"`). Conditions use MongoDB operators: `$gte`, `$lte`, `$eq`, `$or`, `$nor`, `$and`.
 
@@ -298,7 +298,9 @@ In checklist mode (`mode: "checklist"`, no `policy_context`), whether the scope 
 1. **`auto_denied` or `denied`**: fix and recreate with values that meet the policies, or escalate to an administrator
 2. **`pending`**: tell the user to request approval through the right channel (Slack, nullplatform UI). In checklist mode, the run's items or the manual review. With permission, approve with `np_create {entity: "approval/approve", id: "<approval_id>", body: {}}` (check the body with `np_describe`; confirm first). Starting it (`np_create {entity: "approval/execute", id: "<approval_id>"}`) does **not** approve: on a `pending` approval it answers `400 CANNOT_EXECUTE` (`The approval request cannot be executed`; the reason, `Approval is not approved`, is the `message` of the can-execute check: `needs CLI: asking whether an approval can be executed`, no tool does it yet)
 3. **`approved` + `execution_status: pending`**: the scope was approved but must be started: `np_create {entity: "approval/execute", id: "<approval_id>"}`, after confirming with the user
-4. **`expired`**: recreate the scope if the approval window expired
+4. **`expired`**, as `status` or as `execution_status`: read the scope first and go by its status, not the approval's, which reads `expired` once the deadline to reply passes even if it already ran. A scope still parked may stay there, and its approval can no longer be started or cancelled. Tell the user which case it is:
+   - `pending_approval`, a creation: nothing was provisioned, but a new scope with the same name is refused while the parked one exists. Deleting the parked one may free the name, although "Delete a scope" asks for `active` or `failed`: with the user's OK, `np_delete {entity: "scope", id: "<scope_id>"}`, then read it. If it is not `deleted`, contact the platform team
+   - `updating_approval`, a change to an existing scope, or its deletion: it did not go through. Do not recreate the scope; contact the platform team
 
 #### Step 9c: If it stays in `pending`/`creating`: check entity hooks
 

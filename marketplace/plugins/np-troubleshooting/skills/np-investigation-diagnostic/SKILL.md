@@ -108,6 +108,12 @@ Do not call `np_create` / `np_update` / `np_patch` / `np_delete` during an inves
 - Error messages
 - Related entities and their state
 
+**First, is it waiting for an approval?** A deployment in `creating_approval`, or a scope in `pending_approval` or `updating_approval`, has not failed: its approval request holds it, and says why.
+- Find it: ``np_list {entity: "approval", filters: {nrn: "<entity nrn>", entity_name: "deployment"}}`` (or `"scope"`), and take the one created last. That row is the request, with its `mode`, `status` and `execution_status`: no need to read it again.
+- A deployment with a `deployment_group_id` is started by its group's approval, not by its own. Find that one too: the application's NRN, `entity_name: "deployment_group"` and a `status` (without it the list is very large).
+- What it waits for and what would move it: with `mode: "checklist"`, ``np_skill_read {name: "np-checklist", path: "docs/operations/request-lifecycle.md"}``. Otherwise, ``np_skill_read {name: "np-developer-actions", path: "docs/deployments.md"}`` (step 10a.1) or `docs/scopes.md` (step 9b).
+- Approving, starting or cancelling it is a write: leave it as a recommendation in the report.
+
 **Questions to answer by entity type**:
 
 #### Service
